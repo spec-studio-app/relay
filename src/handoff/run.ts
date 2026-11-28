@@ -371,7 +371,8 @@ export async function moveOpenWorkflows(o: HandoffOptions, expected: OpenWorkflo
               );
               break;
             } catch (error) {
-              if (refusedByWorkflow(error) || Date.now() + pauseMs >= end) throw error;
+              // A task in a failed state does not recover in the move's time: another try only holds the start.
+              if (refusedByWorkflow(error) || TASK_FAILED_STATE.test(errorChain(error)) || Date.now() + pauseMs >= end) throw error;
               const now = await handle.describe().catch(() => null);
               if (now && (now.type === PLUGIN_WORKFLOW_TYPE || now.status.name !== "RUNNING")) break;
               await new Promise((r) => setTimeout(r, pauseMs));
