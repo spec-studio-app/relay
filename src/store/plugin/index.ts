@@ -38,6 +38,37 @@ export interface PluginStoreOptions {
   handoff?: boolean;
   /** Tests: called after each old workflow moved. */
   afterMove?: (w: { workflowId: string; kind: string }) => void | Promise<void>;
+  /** Tests: called before each old workflow moves. A throw is a failed move of that workflow. */
+  beforeMove?: (w: { workflowId: string; kind: string }) => void | Promise<void>;
+  /** The delays between two moves of the workflows that did not move (tests set less). */
+  retry?: { firstMs?: number; maxMs?: number };
+  /** Called with the workflow IDs that did not move yet, after each move (src/store/gate.ts). */
+  moving?: (workflowIds: string[]) => void;
+}
+
+/** The first delay before a retry of the move, and the longest. */
+export const RETRY_FIRST_MS = 30_000;
+export const RETRY_MAX_MS = 10 * 60_000;
+
+/** The delay before retry number `attempt` (0, 1, 2, ...): it doubles up to the maximum. */
+export function retryDelay(attempt: number, retry: { firstMs?: number; maxMs?: number } = {}): number {
+  const first = retry.firstMs ?? RETRY_FIRST_MS;
+  const max = retry.maxMs ?? RETRY_MAX_MS;
+  return Math.min(max, first * 2 ** Math.min(attempt, 30));
+}
+
+/** Wait ms, or less when the signal aborts. */
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve();
+    const timer = setTimeout(done, ms);
+    function done() {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    }
+    signal.addEventListener("abort", done);
+  });
 }
 
 export interface PluginRelayStore extends RelayStore {
@@ -136,12 +167,35 @@ export async function openPluginStore(
   // open workflows move, with the old worker, before the plugin starts its own.
   const handoff =
     plugin.bundled === "temporal" && o.handoff !== false && config.temporal && config.payloadKeys
-      ? { temporal: config.temporal, keys: config.payloadKeys, deployId: config.deployId, bucket: o.bucket, log: o.log, ...(o.afterMove ? { afterMove: o.afterMove } : {}) }
+      ? {
+          temporal: config.temporal,
+          keys: config.payloadKeys,
+          deployId: config.deployId,
+          bucket: o.bucket,
+          log: o.log,
+          ...(o.afterMove ? { afterMove: o.afterMove } : {}),
+          ...(o.beforeMove ? { beforeMove: o.beforeMove } : {}),
+        }
       : null;
-  let closedDuringMove: Array<{ workflowId: string; runId: string }> = [];
+  const closedDuringMove: Array<{ workflowId: string; runId: string }> = [];
+  /** The old workflows that did not move yet: the retry list. */
+  let pending: Array<{ workflowId: string; kind: string }> = [];
+  const stop = new AbortController();
   if (handoff) {
+    // Until the relay-config workflow moved, the plugin does not start: the old
+    // worker and the plugin then never poll one task queue at the same time.
+    // HTTP serves meanwhile (src/store/gate.ts), and each call gets the "moving" error.
     const { moveOpenWorkflows } = await import("../../handoff/run.js");
-    closedDuringMove = (await moveOpenWorkflows(handoff))?.closedIds ?? [];
+    for (let attempt = 0; ; attempt++) {
+      const result = await moveOpenWorkflows(handoff);
+      closedDuringMove.push(...(result?.closedIds ?? []));
+      pending = result?.failed ?? [];
+      o.moving?.(pending.map((w) => w.workflowId));
+      if (!pending.some((w) => w.kind === "config")) break;
+      const delayMs = retryDelay(attempt, o.retry);
+      o.log({ event: "handoff_retry_scheduled", workflows: pending.length, delayMs, configMoved: false });
+      await pause(delayMs, stop.signal);
+    }
   }
   const client = await connectPlugin(plugin, o);
   o.log({
@@ -162,6 +216,30 @@ export async function openPluginStore(
   const desks = new PluginDeskStore(docs, { deployId: config.deployId, log: o.log });
   const configStore = new PluginConfigStore(docs, { deployId: config.deployId });
   let closed = false;
+  /**
+   * Retry the specs and desks that did not move, in the background, until none
+   * is left. The old worker then runs beside the plugin for the short time of
+   * one retry: a task that goes to the worker without its workflow type fails,
+   * and Temporal retries it.
+   */
+  const retryMoves = async (docs: Docs) => {
+    const { moveOpenWorkflows, writeClosedSpecs, errorChain } = await import("../../handoff/run.js");
+    for (let attempt = 0; handoff && pending.length > 0 && !closed; attempt++) {
+      const delayMs = retryDelay(attempt, o.retry);
+      o.log({ event: "handoff_retry_scheduled", workflows: pending.length, delayMs, configMoved: true });
+      await pause(delayMs, stop.signal);
+      if (closed) return;
+      try {
+        const result = await moveOpenWorkflows(handoff);
+        pending = result?.failed ?? [];
+        o.moving?.(pending.map((w) => w.workflowId));
+        if (result?.closedIds.length) await writeClosedSpecs({ ...handoff, docs, closedDuringMove: result.closedIds });
+      } catch (error) {
+        o.log({ event: "handoff_retry_failed", reason: errorChain(error) });
+      }
+    }
+    if (!closed) o.log({ event: "handoff_retry_done" });
+  };
   return {
     kind: "plugin",
     client,
@@ -192,6 +270,7 @@ export async function openPluginStore(
         // The timers first: a failure there stops the start before a new
         // config makes a pairing code that would never be printed.
         await specs.startTimers();
+        if (handoff && pending.length > 0) void retryMoves(docs);
         made = await configStore.create({ hash: pairCodeHash(code), expiresAt: Date.now() + PAIR_CODE_TTL_MS });
       } catch (error) {
         if (error instanceof StoreUnavailableError || error instanceof StoreRefusedError) throw new StartupError(pluginStartText(plugin, error));
@@ -205,6 +284,7 @@ export async function openPluginStore(
     async close() {
       if (closed) return;
       closed = true;
+      stop.abort();
       specs.close();
       desks.close();
       // A stdio plugin is this process's own: stop it. A sidecar is shared: only stop to call it.

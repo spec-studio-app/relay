@@ -1,0 +1,107 @@
+// The gate in front of the relay's store (relay 0.8.1). serve builds the HTTP
+// server on the gate and listens at once; the store opens behind it, which
+// with RELAY_STORE=temporal includes the move of the old Temporal store's
+// workflows (src/handoff/). Until the store is open, every call throws
+// StoreMovingError. After it opened, only a call for a spec or desk that did
+// not move yet (the retry list) throws it; the other calls go to the store.
+import { StoreMovingError } from "./errors.js";
+import { deskWorkflowId, specWorkflowId } from "../rules/types.js";
+import type { DeskStore, RelayConfigStore, RelayStore, SpecStore, StoreIdentity } from "./types.js";
+
+export class StoreGate {
+  private store: RelayStore | null = null;
+  private moving = new Set<string>();
+  readonly specs: SpecStore;
+  readonly desks: DeskStore;
+  readonly config: RelayConfigStore;
+
+  constructor(private readonly deployId: string) {
+    const spec = (ref: { repoKey: string; slug: string }) => {
+      const store = this.need();
+      if (this.moving.has(specWorkflowId(this.deployId, ref.repoKey, ref.slug))) {
+        throw new StoreMovingError(`the spec ${ref.slug} of the repo ${ref.repoKey}`);
+      }
+      return store.specs;
+    };
+    const desk = (ref: { repoKey: string }) => {
+      const store = this.need();
+      if (this.moving.has(deskWorkflowId(this.deployId, ref.repoKey))) throw new StoreMovingError(`the desk of the repo ${ref.repoKey}`);
+      return store.desks;
+    };
+    const config = () => this.need().config;
+    this.specs = {
+      sync: async (s, input) => spec(s).sync(s, input),
+      syncFromStore: async (s, input) => {
+        const specs = spec(s);
+        if (!specs.syncFromStore) throw new Error("The store has no syncFromStore.");
+        return specs.syncFromStore(s, input);
+      },
+      state: async (s) => spec(s).state(s),
+      refresh: async (s, input) => spec(s).refresh(s, input),
+      gone: async (s) => spec(s).gone(s),
+      send: async (s, input) => spec(s).send(s, input),
+      ack: async (s, seq, error) => spec(s).ack(s, seq, error),
+      read: async (s, after, waitMs, unreadOnly) => spec(s).read(s, after, waitMs, unreadOnly),
+      list: async (filter) => this.need().specs.list(filter),
+    };
+    this.desks = {
+      report: async (r) => desk(r).report(r),
+      get: async (d) => desk(d).get(d),
+      send: async (d, input) => desk(d).send(d, input),
+      ack: async (d, seq, error) => desk(d).ack(d, seq, error),
+      sync: async (d, lines) => desk(d).sync(d, lines),
+      read: async (d, after, waitMs, unreadOnly) => desk(d).read(d, after, waitMs, unreadOnly),
+      list: async (filter) => this.need().desks.list(filter),
+    };
+    this.config = {
+      verifyAgent: async (hash) => config().verifyAgent(hash),
+      paired: async () => config().paired(),
+      pair: async (codeHash, secretHash, at) => config().pair(codeHash, secretHash, at),
+      pairCodeValid: async (codeHash) => config().pairCodeValid(codeHash),
+      setPairCode: async (code) => config().setPairCode(code),
+      unpair: async (secretHash) => config().unpair(secretHash),
+      setRepos: async (repos, at) => config().setRepos(repos, at),
+      repos: async () => config().repos(),
+      setArchivedRepos: async (repos, at) => config().setArchivedRepos(repos, at),
+      archivedRepos: async () => config().archivedRepos(),
+      getClient: async (id) => config().getClient(id),
+      registerClient: async (client) => config().registerClient(client),
+      markSignedIn: async (clientId) => config().markSignedIn(clientId),
+      issueTokens: async (pair) => config().issueTokens(pair),
+      rotateRefresh: async (oldHash, clientId, next) => config().rotateRefresh(oldHash, clientId, next),
+      token: async (kind, hash) => config().token(kind, hash),
+      revoke: async (hash, clientId) => config().revoke(hash, clientId),
+    };
+  }
+
+  /** The store is open and started: the calls go to it. */
+  open(store: RelayStore): void {
+    this.store = store;
+  }
+
+  get isOpen(): boolean {
+    return this.store !== null;
+  }
+
+  /** The workflow IDs of the specs and desks that did not move yet. */
+  setMoving(workflowIds: Iterable<string>): void {
+    this.moving = new Set(workflowIds);
+  }
+
+  movingIds(): string[] {
+    return [...this.moving];
+  }
+
+  identity(): StoreIdentity | null {
+    return this.store?.identity?.() ?? null;
+  }
+
+  async close(): Promise<void> {
+    await this.store?.close();
+  }
+
+  private need(): RelayStore {
+    if (!this.store) throw new StoreMovingError();
+    return this.store;
+  }
+}
