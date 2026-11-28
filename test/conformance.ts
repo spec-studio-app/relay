@@ -7,12 +7,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import type { ListedSpec, RelayConfigStore, SpecStore } from "../src/store/types.js";
-import type { ListFilter } from "../src/workflows/specRules.js";
-import type { Message } from "../src/workflows/types.js";
+import type { ListFilter } from "../src/rules/specRules.js";
+import type { Message } from "../src/rules/types.js";
 import { SpecDroppedError, SpecNotFoundError } from "../src/store/errors.js";
 import { specAddress } from "../src/store/address.js";
 import { pairCodeHash } from "../src/pairing.js";
-import { DROPPED_TEXT, RECREATED_TEXT } from "../src/workflows/types.js";
+import { DROPPED_TEXT, RECREATED_TEXT } from "../src/rules/types.js";
 
 export interface StoreUnderTest {
   specs: SpecStore;

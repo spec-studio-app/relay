@@ -1,3 +1,4 @@
+// Test-only: the relay 0.6 code of the old Temporal store (commit a33c78c), to make an old relay's state for the handoff tests.
 // The Temporal desk store: one workflow per desk (deskWorkflow), with updates
 // for the agent's desk state, the messages, the reply lines and the reads.
 import { randomUUID } from "node:crypto";
@@ -16,8 +17,8 @@ import {
   deskStateQuery,
   deskSyncUpdate,
   deskWorkflow,
-} from "./workflows/desk.js";
-import { boundFor } from "./workflows/bound.js";
+} from "../../src/handoff/desk.js";
+import { boundFor } from "../../src/handoff/bound.js";
 import {
   DEFAULT_UPDATE_LIMIT,
   deskWorkflowId,
@@ -28,11 +29,11 @@ import {
   type DeskMessage,
   type DeskReport,
   type DeskState,
-} from "./workflows/types.js";
-import { DESK_REFUSED_TYPE, type DeskListFilter, type DeskReadResult, type DeskSyncLine, type DeskSyncResult } from "./workflows/deskRules.js";
-import { DESK_WORKFLOW_TYPE, SA } from "./workflows/searchAttributes.js";
-import { DeskNotFoundError, DeskRefusedError, TimeoutError } from "./store/errors.js";
-import type { DeskStore, ListedDesk } from "./store/types.js";
+} from "../../src/rules/types.js";
+import { DESK_REFUSED_TYPE, type DeskListFilter, type DeskReadResult, type DeskSyncLine, type DeskSyncResult } from "../../src/rules/deskRules.js";
+import { DESK_WORKFLOW_TYPE, SA } from "../../src/handoff/searchAttributes.js";
+import { DeskNotFoundError, DeskRefusedError, TimeoutError } from "../../src/store/errors.js";
+import type { DeskStore, ListedDesk } from "../../src/store/types.js";
 import { UPDATE_TIMEOUT_MS } from "./mirror.js";
 
 export interface DeskMirrorOptions {

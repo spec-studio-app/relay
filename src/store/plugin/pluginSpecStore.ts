@@ -14,7 +14,7 @@ import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import type { Logger } from "../../log.js";
 import type { Attributes, NewEvent } from "../../vendor/plugin-sdk/index.js";
-import { FINISHED_GRACE_MS, STATUS_KINDS, initialSpecState, type Attachment, type Message, type SpecAddress, type SpecMemo, type SpecWorkflowState } from "../../workflows/types.js";
+import { FINISHED_GRACE_MS, STATUS_KINDS, initialSpecState, type Attachment, type Message, type SpecAddress, type SpecMemo, type SpecWorkflowState } from "../../rules/types.js";
 import {
   MAX_WAIT_MS,
   applyAck,
@@ -38,15 +38,14 @@ import {
   type StateInput,
   type SyncInput,
   type SyncResult,
-} from "../../workflows/specRules.js";
+} from "../../rules/specRules.js";
 import { SpecClosingError, SpecDroppedError, SpecNotFoundError } from "../errors.js";
-import { CLOSED_KEEP_MS } from "../json/jsonSpecStore.js";
+import { CLOSED_KEEP_MS, CLOSED_SPECS, SPECS, closedAttributes, specAttributes, specKey, type AppCursor, type ClosedDoc, type SpecDoc } from "./layout.js";
 import type { ListedSpec, SpecRef, SpecStore, StoreSyncInput } from "../types.js";
 import { KeyQueue, MAX_TRIES, OTHER_DEPLOY_TEXT, guard, waitForChange, type Doc, type Docs } from "./docs.js";
 import { StoreRefusedError, StoreUnavailableError } from "../errors.js";
 
-export const SPECS = "specs";
-export const CLOSED_SPECS = "closed-specs";
+export { SPECS, CLOSED_SPECS, specKey } from "./layout.js";
 /** The Mac's spec documents, when the Mac uses the same store (contract 4). */
 export const APP_SPECS = "app-specs";
 /** The event type of the Mac's activity lines in a spec's stream (contract 3). */
@@ -62,23 +61,7 @@ export const NO_LINES_IN_STORE_TEXT =
 /** The spec document changed after the read of the cursor: read the stream again. */
 class CursorMoved extends Error {}
 
-interface SpecDoc {
-  version: 1;
-  state: SpecWorkflowState;
-  /** The time of the last call to the spec (ms since the epoch): the grace period starts here. */
-  lastActivityAt: number;
-  /**
-   * The Mac's lines in the stream (linesInStore): the cursor of the last
-   * event that the relay read, and the number of activity events up to it.
-   * The stream then holds the Mac's history, so the close keeps it.
-   */
-  app?: AppCursor;
-}
 
-interface AppCursor {
-  cursor: string | null;
-  line: number;
-}
 
 const START: AppCursor = { cursor: null, line: 0 };
 
@@ -150,13 +133,6 @@ function withUploads(line: number, event: Record<string, unknown>, uploads: Stor
   return { ...event, attachments };
 }
 
-interface ClosedDoc {
-  version: 1;
-  repoKey: string;
-  slug: string;
-  closedAt: number;
-  memo: SpecMemo;
-}
 
 export interface PluginSpecStoreOptions {
   deployId: string;
@@ -168,28 +144,12 @@ export interface PluginSpecStoreOptions {
   now?: () => Date;
 }
 
-/** The key of a spec's documents. */
-export function specKey(spec: SpecRef): string {
-  return `${spec.repoKey}:${spec.slug}`;
-}
 
 /** The stream of a spec's events. */
 export function specStream(spec: SpecRef): string {
   return `spec:${spec.repoKey}:${spec.slug}`;
 }
 
-/** The attributes of a spec document: `state.list` filters on them. */
-function attributesOf(s: SpecWorkflowState): Attributes {
-  const memo = specMemo(s);
-  return {
-    repoKey: s.spec.repoKey,
-    deployId: s.deployId,
-    open: memo.stage !== "merged",
-    pendingForMac: memo.waitingForMac > 0,
-    pendingForCoordinator: memo.unreadForCoordinator > 0,
-    done: isDone(s),
-  };
-}
 
 export class PluginSpecStore implements SpecStore {
   private readonly queue = new KeyQueue();
@@ -262,7 +222,7 @@ export class PluginSpecStore implements SpecStore {
           return { result: out.result };
         }
         after = { version: 1, state, lastActivityAt: this.nowDate().getTime(), ...(doc.value.app ? { app: doc.value.app } : {}) };
-        return { write: { value: after, attributes: attributesOf(state) }, result: out.result };
+        return { write: { value: after, attributes: specAttributes(state) }, result: out.result };
       });
       const kept = after as SpecDoc | null;
       if (kept) this.schedule(kept.state, kept.lastActivityAt);
@@ -323,7 +283,7 @@ export class PluginSpecStore implements SpecStore {
         await this.removeAttachments(spec);
         const closed: ClosedDoc = { version: 1, repoKey: spec.repoKey, slug: spec.slug, closedAt: this.nowDate().getTime(), memo: specMemo(doc.value.state) };
         await this.docs.update<ClosedDoc, void>(CLOSED_SPECS, key, () => ({
-          write: { value: closed, attributes: { repoKey: spec.repoKey, deployId: this.o.deployId, closedAt: closed.closedAt } },
+          write: { value: closed, attributes: closedAttributes(closed, this.o.deployId) },
           result: undefined,
         }));
         await this.docs.remove(SPECS, key, doc.version);
@@ -411,7 +371,7 @@ export class PluginSpecStore implements SpecStore {
           return { result: out.result };
         }
         after = { version: 1, state, lastActivityAt: this.nowDate().getTime(), ...(mine?.value.app ? { app: mine.value.app } : {}) };
-        return { write: { value: after, attributes: attributesOf(state) }, result: out.result };
+        return { write: { value: after, attributes: specAttributes(state) }, result: out.result };
       });
       if (closed) await this.docs.remove(CLOSED_SPECS, key).catch(() => this.o.log({ event: "closed_record_remove_failed" }));
       const kept = after as SpecDoc | null;
@@ -514,7 +474,7 @@ export class PluginSpecStore implements SpecStore {
             }
             const lastActivityAt = out.changed || !cur ? this.nowDate().getTime() : cur.value.lastActivityAt;
             after = { version: 1, state, lastActivityAt, app: read.to };
-            return { write: { value: after, attributes: attributesOf(state) }, result: answer };
+            return { write: { value: after, attributes: specAttributes(state) }, result: answer };
           });
           if (closed) await this.docs.remove(CLOSED_SPECS, key).catch(() => this.o.log({ event: "closed_record_remove_failed" }));
           const kept = after as SpecDoc | null;

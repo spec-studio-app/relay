@@ -1,6 +1,7 @@
+// Test-only: the relay 0.6 code of the old Temporal store (commit a33c78c), to make an old relay's state for the handoff tests.
 // The Temporal config store: the relay-config workflow (payloads use the config key).
 import { WorkflowUpdateFailedError, type Client } from "@temporalio/client";
-import type { RelayConfigStore } from "./store/types.js";
+import type { RelayConfigStore } from "../../src/store/types.js";
 import {
   clientQuery,
   issueTokensUpdate,
@@ -20,9 +21,9 @@ import {
   unpairUpdate,
   verifyAgentQuery,
   type TokenPair,
-} from "./workflows/relayConfig.js";
-import { boundFor } from "./workflows/bound.js";
-import { relayConfigWorkflowId, type RelayConfigState, type StoredClient, type StoredToken } from "./workflows/types.js";
+} from "../../src/handoff/relayConfig.js";
+import { boundFor } from "../../src/handoff/bound.js";
+import { relayConfigWorkflowId, type RelayConfigState, type StoredClient, type StoredToken } from "../../src/rules/types.js";
 
 export class ConfigStore implements RelayConfigStore {
   constructor(

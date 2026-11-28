@@ -77,11 +77,11 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 
-{{/* True when the pod has the data volume: the JSON store, a plugin command in the image (it keeps its files in /data), or a sidecar with plugin.sidecar.dataPath. */}}
+{{/* True when the pod has the data volume: plugin-json, plugin-temporal with no bucket (its blobs), a plugin command in the image (it keeps its files in /data), or a sidecar with plugin.sidecar.dataPath. */}}
 {{- define "relay.dataVolume" -}}
 {{- $store := include "relay.store" . -}}
 {{- $p := fromYaml (include "relay.plugin" .) -}}
-{{- if or (eq $store "json") (and (eq $store "plugin") (or $p.command (and $p.sidecar.enabled $p.sidecar.dataPath))) -}}true{{- end -}}
+{{- if or (eq $store "json") (and (eq $store "temporal") (not .Values.bucket.endpoint)) (and (eq $store "plugin") (or $p.command (and $p.sidecar.enabled $p.sidecar.dataPath))) -}}true{{- end -}}
 {{- end -}}
 
 {{/* A value as text. Helm reads a number in values as a float, so a whole number prints with no exponent: 10485760, not 1.048576e+07. */}}

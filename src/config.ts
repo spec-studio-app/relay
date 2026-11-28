@@ -22,11 +22,23 @@ export type PluginTransport =
   | { transport: "http"; url: string; token?: string };
 
 export type PluginSettings = PluginTransport & {
-  /** The handshake settings, from the RELAY_PLUGIN_<NAME> variables. Some values are secrets. */
+  /** The handshake settings: the RELAY_PLUGIN_<NAME> variables, or (bundled) the relay's own settings. Some values are secrets. */
   settings: Record<string, string>;
   /** The variable that chose the plugin, for messages. */
-  from: "RELAY_PLUGIN" | "RELAY_PLUGIN_URL";
+  from: "RELAY_PLUGIN" | "RELAY_PLUGIN_URL" | "RELAY_STORE";
+  /** A plugin that the image bundles (RELAY_STORE=json or temporal), or missing for another plugin. */
+  bundled?: "json" | "temporal";
+  /** The names of the secret settings. Missing: every setting value counts as a secret. */
+  secretSettings?: string[];
+  /** More environment variables for a stdio plugin (bundled plugin-json: DEPLOY_ID). */
+  env?: Record<string, string>;
 };
+
+/** The folder of the bundled plugins in the image. RELAY_PLUGIN_DIR replaces it. */
+export const DEFAULT_PLUGIN_DIR = "/usr/local/lib/relay/plugins";
+
+/** The secret settings of the bundled plugin-temporal. */
+export const TEMPORAL_SECRET_SETTINGS = ["api_key", "tls_key", "payload_keys", "bucket_access_key", "bucket_secret_key"];
 
 /** How the relay connects to Temporal. */
 export type TemporalAuth = "plain" | "tls" | "mtls" | "api-key";
@@ -76,16 +88,16 @@ export interface Config {
   storeReason: StoreReason;
   /** The folder of the JSON store (RELAY_DATA_DIR). */
   dataDir: string;
-  /** The Temporal settings: only with the Temporal store. */
+  /** The Temporal settings: only with RELAY_STORE=temporal (plugin-temporal and the one-time handoff). */
   temporal: TemporalSettings | null;
   bucket: BucketSettings | null;
   attachmentMaxBytes: number;
-  /** The payload codec keys: only with the Temporal store. */
+  /** The payload codec keys: only with RELAY_STORE=temporal (the codec endpoints). */
   payloadKeys: PayloadKeys | null;
   /** The origin of the Temporal Web UI that may call the codec endpoints. */
   uiOrigin?: string;
-  /** The backend plugin: only with the plugin store. */
-  plugin: PluginSettings | null;
+  /** The backend plugin: the bundled plugin of the store, or the plugin of RELAY_PLUGIN or RELAY_PLUGIN_URL. */
+  plugin: PluginSettings;
 }
 
 export class ConfigError extends Error {}
@@ -243,7 +255,7 @@ export function splitCommand(text: string): string[] {
 }
 
 /** The RELAY_PLUGIN_ variables that are relay settings, not plugin settings. */
-const PLUGIN_RESERVED = new Set(["RELAY_PLUGIN_URL", "RELAY_PLUGIN_TOKEN"]);
+const PLUGIN_RESERVED = new Set(["RELAY_PLUGIN_URL", "RELAY_PLUGIN_TOKEN", "RELAY_PLUGIN_DIR"]);
 const PLUGIN_PREFIX = "RELAY_PLUGIN_";
 
 /** The handshake settings: each RELAY_PLUGIN_<NAME> as <name>, in lowercase. */
@@ -301,6 +313,39 @@ function storeOf(env: Env): { store: StoreKind; storeReason: StoreReason } {
   return { store: "json", storeReason: "default" };
 }
 
+/** The bundled plugin of a store: its command in the plugin folder, and its settings from the relay's own settings. */
+export function bundledPlugin(
+  store: "json" | "temporal",
+  o: { pluginDir: string; dataDir: string; deployId: string; temporal: TemporalSettings | null; payloadKeys: string | null; bucket: BucketSettings | null },
+): PluginSettings {
+  const command = `${o.pluginDir.replace(/\/+$/, "")}/plugin-${store}`;
+  if (store === "json") {
+    return { transport: "stdio", command, args: [], settings: { data_dir: o.dataDir }, from: "RELAY_STORE", bundled: "json", secretSettings: [], env: { DEPLOY_ID: o.deployId } };
+  }
+  const t = o.temporal!;
+  const settings: Record<string, string> = {
+    address: t.address,
+    namespace: t.namespace,
+    auth: t.auth,
+    payload_keys: o.payloadKeys!,
+    deploy_id: o.deployId,
+    task_queue: t.taskQueue,
+  };
+  if (t.apiKey) settings.api_key = t.apiKey;
+  if (t.tlsCert) settings.tls_cert = t.tlsCert;
+  if (t.tlsKey) settings.tls_key = t.tlsKey;
+  if (o.bucket) {
+    settings.bucket_endpoint = o.bucket.endpoint;
+    settings.bucket_name = o.bucket.name;
+    settings.bucket_access_key = o.bucket.accessKey;
+    settings.bucket_secret_key = o.bucket.secretKey;
+    settings.bucket_region = o.bucket.region;
+  } else {
+    settings.blob_dir = `${o.dataDir.replace(/\/+$/, "")}/blobs`;
+  }
+  return { transport: "stdio", command, args: [], settings, from: "RELAY_STORE", bundled: "temporal", secretSettings: TEMPORAL_SECRET_SETTINGS };
+}
+
 /** Read the configuration from the environment. Throws a ConfigError that names the setting. */
 export function loadConfig(env: Env): Config {
   const ownerPasswordHash = value(env, "OWNER_PASSWORD_HASH");
@@ -343,6 +388,21 @@ export function loadConfig(env: Env): Config {
   const port = positiveInt(env, "PORT", DEFAULT_PORT);
   if (port > 65535) throw new ConfigError("PORT is not a valid port.");
 
+  const dataDir = value(env, "RELAY_DATA_DIR") ?? DEFAULT_DATA_DIR;
+  const temporal = store === "temporal" ? temporalSettings(env, deployId) : null;
+  const bucket = bucketSettings(env);
+  const payloadKeys = store === "temporal" ? parsePayloadKeys(value(env, "PAYLOAD_KEYS")!) : null;
+  const chosen =
+    plugin ??
+    bundledPlugin(store as "json" | "temporal", {
+      pluginDir: value(env, "RELAY_PLUGIN_DIR") ?? DEFAULT_PLUGIN_DIR,
+      dataDir,
+      deployId,
+      temporal,
+      payloadKeys: store === "temporal" ? value(env, "PAYLOAD_KEYS")! : null,
+      bucket,
+    });
+
   return {
     port,
     publicUrl,
@@ -352,12 +412,12 @@ export function loadConfig(env: Env): Config {
     deployId,
     store,
     storeReason,
-    dataDir: value(env, "RELAY_DATA_DIR") ?? DEFAULT_DATA_DIR,
-    temporal: store === "temporal" ? temporalSettings(env, deployId) : null,
-    bucket: bucketSettings(env),
+    dataDir,
+    temporal,
+    bucket,
     attachmentMaxBytes: positiveInt(env, "ATTACHMENT_MAX_BYTES", DEFAULT_ATTACHMENT_MAX_BYTES),
-    payloadKeys: store === "temporal" ? parsePayloadKeys(value(env, "PAYLOAD_KEYS")!) : null,
+    payloadKeys,
     uiOrigin,
-    plugin,
+    plugin: chosen,
   };
 }

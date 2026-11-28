@@ -171,10 +171,11 @@ function jsonEnv(more: Record<string, string> = {}): Record<string, string> {
 }
 
 test("relay-plugin-host R1.S1: with no plugin setting, the store is chosen as before", () => {
-  assert.equal(loadConfig(jsonEnv()).plugin, null);
+  // relay-plugins-only: each store is now a bundled plugin.
+  assert.equal(loadConfig(jsonEnv()).plugin.bundled, "json");
   assert.equal(loadConfig(jsonEnv()).store, "json");
   assert.equal(loadConfig(validEnv()).store, "temporal");
-  assert.equal(loadConfig(validEnv()).plugin, null);
+  assert.equal(loadConfig(validEnv()).plugin.bundled, "temporal");
   assert.equal(loadConfig(jsonEnv({ RELAY_STORE: "json" })).storeReason, "set");
 });
 
@@ -226,4 +227,76 @@ test("relay-plugin-host R1.S5: settings that conflict stop the start, and the me
     assert.match(message, pattern);
     for (const v of Object.values(env)) assert.ok(!message.includes(v), `the message holds ${v}`);
   }
+});
+
+test("relay-plugins-only R2.S1: the JSON default is the bundled plugin-json on RELAY_DATA_DIR, with DEPLOY_ID in its environment", () => {
+  const env: Record<string, string> = { PUBLIC_URL: "https://relay.example.com", OWNER_PASSWORD_HASH: BCRYPT, RELAY_DATA_DIR: "/vol/relay", DEPLOY_ID: "prod" };
+  const config = loadConfig(env);
+  assert.equal(config.store, "json");
+  assert.deepEqual(config.plugin, {
+    transport: "stdio",
+    command: "/usr/local/lib/relay/plugins/plugin-json",
+    args: [],
+    settings: { data_dir: "/vol/relay" },
+    from: "RELAY_STORE",
+    bundled: "json",
+    secretSettings: [],
+    env: { DEPLOY_ID: "prod" },
+  });
+  // RELAY_PLUGIN_DIR replaces the folder of the bundled plugins.
+  assert.equal(loadConfig({ ...env, RELAY_PLUGIN_DIR: "/opt/p/" }).plugin.transport === "stdio" && (loadConfig({ ...env, RELAY_PLUGIN_DIR: "/opt/p/" }).plugin as { command: string }).command, "/opt/p/plugin-json");
+});
+
+test("relay-plugins-only R2.S2: RELAY_STORE=temporal maps the relay's settings to the bundled plugin-temporal", () => {
+  const env: Record<string, string> = {
+    ...validEnv(),
+    RELAY_STORE: "temporal",
+    TEMPORAL_NAMESPACE: "studio-relay",
+    TEMPORAL_API_KEY: "key-123456",
+    DEPLOY_ID: "loomis",
+    TASK_QUEUE: "q1",
+    BUCKET_ENDPOINT: "https://s3.example.com",
+    BUCKET_NAME: "b",
+    BUCKET_ACCESS_KEY: "ak-123456",
+    BUCKET_SECRET_KEY: "sk-123456",
+    BUCKET_REGION: "us-east-1",
+  };
+  const config = loadConfig(env);
+  assert.equal(config.plugin.bundled, "temporal");
+  assert.equal(config.plugin.from, "RELAY_STORE");
+  assert.equal((config.plugin as { command: string }).command, "/usr/local/lib/relay/plugins/plugin-temporal");
+  assert.deepEqual(config.plugin.settings, {
+    address: "temporal.example.com:7233",
+    namespace: "studio-relay",
+    auth: "api-key",
+    api_key: "key-123456",
+    payload_keys: env.PAYLOAD_KEYS,
+    deploy_id: "loomis",
+    task_queue: "q1",
+    bucket_endpoint: "https://s3.example.com",
+    bucket_name: "b",
+    bucket_access_key: "ak-123456",
+    bucket_secret_key: "sk-123456",
+    bucket_region: "us-east-1",
+  });
+  assert.deepEqual(config.plugin.secretSettings, ["api_key", "tls_key", "payload_keys", "bucket_access_key", "bucket_secret_key"]);
+  // The codec keeps its keys, and the handoff its Temporal settings.
+  assert.ok(config.payloadKeys);
+  assert.equal(config.temporal?.namespace, "studio-relay");
+  // With no bucket, plugin-temporal keeps its blobs in the data folder.
+  const noBucket = loadConfig({ ...validEnv(), RELAY_DATA_DIR: "/data" });
+  assert.equal(noBucket.plugin.bundled, "temporal");
+  assert.equal(noBucket.plugin.settings.blob_dir, "/data/blobs");
+  assert.equal(noBucket.plugin.settings.deploy_id, "default");
+  assert.equal(noBucket.plugin.settings.task_queue, "relay-default");
+});
+
+test("relay-plugins-only R2.S5: RELAY_STORE with RELAY_PLUGIN stops with a message to set only one", () => {
+  const message = errorOf({ ...validEnv(), RELAY_STORE: "json", RELAY_PLUGIN: "/bin/p" });
+  assert.match(message, /Set RELAY_STORE or RELAY_PLUGIN, not both/);
+});
+
+test("relay-plugins-only: RELAY_PLUGIN_DIR is a relay setting, never a setting of another plugin", () => {
+  const config = loadConfig({ PUBLIC_URL: "https://relay.example.com", OWNER_PASSWORD_HASH: BCRYPT, RELAY_PLUGIN: "/bin/p", RELAY_PLUGIN_DIR: "/opt/p", RELAY_PLUGIN_ADDRESS: "a:1" });
+  assert.deepEqual(config.plugin.settings, { address: "a:1" });
 });

@@ -1,7 +1,8 @@
+// Test-only: the relay 0.6 code of the old Temporal store (commit a33c78c), to make an old relay's state for the handoff tests.
 // The checks at start of the Temporal store: the namespace, the search
 // attributes, the bucket and the relay-config workflow. Each failure tells the
 // owner what to correct. The bucket check and the pairing text serve both stores.
-import { newPairCode, pairCodeHash, PAIR_CODE_TTL_MS } from "./pairing.js";
+import { newPairCode, pairCodeHash, PAIR_CODE_TTL_MS } from "../../src/pairing.js";
 import { WorkflowExecutionAlreadyStartedError, type Client, type Connection } from "@temporalio/client";
 import proto from "@temporalio/proto";
 import type { temporal as protoTypes } from "@temporalio/proto";
@@ -10,20 +11,20 @@ import Long from "long";
 const { temporal } = proto;
 type IndexedValueType = protoTypes.api.enums.v1.IndexedValueType;
 import type { SearchAttributeType } from "@temporalio/common";
-import type { Config, TemporalSettings } from "./config.js";
-import type { Bucket } from "./bucket.js";
-import type { Logger } from "./log.js";
-import { configTaskQueue } from "./temporal/connection.js";
-import { relayConfigWorkflow, setPairCodeUpdate } from "./workflows/relayConfig.js";
-import { boundFor } from "./workflows/bound.js";
-import { initialRelayConfigState, relayConfigWorkflowId } from "./workflows/types.js";
-import { SEARCH_ATTRIBUTE_KEYS } from "./workflows/searchAttributes.js";
+import type { Config, TemporalSettings } from "../../src/config.js";
+import type { Bucket } from "../../src/bucket.js";
+import type { Logger } from "../../src/log.js";
+import { configTaskQueue } from "../../src/handoff/connection.js";
+import { relayConfigWorkflow, setPairCodeUpdate } from "../../src/handoff/relayConfig.js";
+import { boundFor } from "../../src/handoff/bound.js";
+import { initialRelayConfigState, relayConfigWorkflowId } from "../../src/rules/types.js";
+import { SEARCH_ATTRIBUTE_KEYS } from "../../src/handoff/searchAttributes.js";
 
 
 export const NAMESPACE_RETENTION_DAYS = 30;
-export { newPairCode, pairCodeHash, PAIR_CODE_TTL_MS } from "./pairing.js";
-export { StartupError, checkBucket, newPairCodeIn, pairingText } from "./startupCommon.js";
-import { StartupError, checkBucket, pairingText } from "./startupCommon.js";
+export { newPairCode, pairCodeHash, PAIR_CODE_TTL_MS } from "../../src/pairing.js";
+export { StartupError, checkBucket, newPairCodeIn, pairingText } from "../../src/startupCommon.js";
+import { StartupError, checkBucket, pairingText } from "../../src/startupCommon.js";
 
 /** The search attribute type names that Temporal uses. */
 const TYPE_NAMES: Record<SearchAttributeType, string> = {

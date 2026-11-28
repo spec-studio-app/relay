@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,14 +15,14 @@ test("the dev compose profile publishes the Temporal Web UI on loopback only", (
   assert.deepEqual(ports, ["127.0.0.1:8233:8233"]);
 });
 
-test("relay-plugin-host R6.S2: the package and the Helm chart say relay version 0.7.0", () => {
+test("relay-plugins-only: the package and the Helm chart say relay version 0.8.0", () => {
   const pkg = JSON.parse(readFileSync(`${root}package.json`, "utf8")) as { version: string };
   const lock = JSON.parse(readFileSync(`${root}package-lock.json`, "utf8")) as { version: string };
   const chart = readFileSync(`${root}chart/relay/Chart.yaml`, "utf8");
-  assert.equal(pkg.version, "0.7.0");
-  assert.equal(lock.version, "0.7.0");
-  assert.match(chart, /^version: 0\.7\.0$/m);
-  assert.match(chart, /^appVersion: "0\.7\.0"$/m);
+  assert.equal(pkg.version, "0.8.0");
+  assert.equal(lock.version, "0.8.0");
+  assert.match(chart, /^version: 0\.8\.0$/m);
+  assert.match(chart, /^appVersion: "0\.8\.0"$/m);
 });
 
 test("pluggable-relay-store R5.S3: Compose runs the JSON store with a volume, and Temporal only in the dev profile", () => {
@@ -34,16 +35,25 @@ test("pluggable-relay-store R5.S3: Compose runs the JSON store with a volume, an
   assert.match(temporal, /profiles: \["dev"\]/);
 });
 
-test("pluggable-relay-store R5.S4: the README starts with the JSON store and explains the switch", () => {
+test("relay-plugins-only R7.S1, R7.S2: the README starts on plugin-json, describes both bundled plugins and the upgrade, and names no built-in store as current", () => {
   const readme = readFileSync(`${root}README.md`, "utf8");
   const compose = readme.slice(readme.indexOf("### Docker Compose"), readme.indexOf("Then run:"));
   assert.doesNotMatch(compose, /TEMPORAL_|PAYLOAD_KEYS/, "the first run needs no Temporal setting");
-  assert.match(readme, /^### The JSON store \(the default\)$/m);
-  assert.match(readme, /^### The Temporal store$/m);
-  const sw = readme.slice(readme.indexOf("### Switch between stores"), readme.indexOf("## Step 3"));
-  assert.match(sw, /lost/);
-  assert.match(sw, /switch when no message waits/);
-  assert.match(sw, /last 20 activity lines/);
+  assert.match(readme, /^### plugin-json \(the default\)$/m);
+  assert.match(readme, /^### plugin-temporal$/m);
+  assert.match(readme, /^#### Share the store with the Mac$/m);
+  assert.doesNotMatch(readme, /^### The (JSON|Temporal) store/m);
+  const upgrade = readme.slice(readme.indexOf("### Upgrade from a relay with a built-in store"), readme.indexOf("## Step 3"));
+  assert.match(upgrade, /keep the same settings/);
+  assert.match(upgrade, /backup-relay-json-/);
+  assert.match(upgrade, /handoff/);
+  assert.match(upgrade, /The old worker and the plugin never run on one task queue at the same time/);
+  // The README names the pinned plugin-json version.
+  const pin = readFileSync(`${root}plugins.pin`, "utf8");
+  const version = /\[plugin-json\][^[]*?version=([0-9.]+)/.exec(pin)![1];
+  assert.match(readme, new RegExp(`\\[plugin-json\\]\\([^)]*\\) \\| ${version.replace(/\./g, "\\.")} \\|`));
+  const composeFile = readFileSync(`${root}compose.yaml`, "utf8");
+  assert.doesNotMatch(composeFile, /JSON store|Temporal store/);
 });
 
 function helm(args: string[]): string | null {
@@ -74,13 +84,18 @@ test("pluggable-relay-store R5.S1: the chart's defaults run the JSON store on a 
   assert.match(values, /the state is in the files of one pod/i);
 });
 
-test("pluggable-relay-store R5.S2: the chart with Temporal has no data volume and sets the Temporal settings", (t) => {
-  const out = helm(["--set", "store=temporal", "--set", "temporal.address=t:7233", "--set", "secrets.payloadKeys=k"]);
+test("relay-plugins-only R7: the chart with store temporal sets the plugin-temporal settings, and a data volume only with no bucket", (t) => {
+  const out = helm(["--set", "store=temporal", "--set", "temporal.address=t:7233", "--set", "secrets.payloadKeys=k", "--set", "bucket.endpoint=https://s3.example.com", "--set", "bucket.name=b", "--set", "secrets.bucketAccessKey=a", "--set", "secrets.bucketSecretKey=s"]);
   if (out === null) return t.skip("helm is not installed");
   assert.doesNotMatch(out, /PersistentVolumeClaim|mountPath: \/data|RELAY_DATA_DIR/);
   assert.match(out, /- name: RELAY_STORE\n\s+value: "temporal"/);
   assert.match(out, /- name: TEMPORAL_ADDRESS\n\s+value: "t:7233"/);
   assert.match(out, /key: PAYLOAD_KEYS/);
+  assert.match(out, /startupProbe:/);
+  // With no bucket, plugin-temporal keeps its blobs on the data volume.
+  const noBucket = helm(["--set", "store=temporal", "--set", "temporal.address=t:7233", "--set", "secrets.payloadKeys=k"])!;
+  assert.match(noBucket, /PersistentVolumeClaim/);
+  assert.match(noBucket, /- name: RELAY_DATA_DIR\n\s+value: \/data/);
   // An older values file with temporal.address and no store keeps Temporal.
   const inferred = helm(["--set", "temporal.address=t:7233", "--set", "secrets.payloadKeys=k"]);
   assert.match(inferred!, /- name: RELAY_STORE\n\s+value: "temporal"/);
@@ -125,21 +140,21 @@ test("relay-plugin-host R5.S2: the chart's defaults have no plugin; plugin.sidec
   assert.throws(() => helm(["--set", "plugin.command=x", "--set", "store=json"]), /not both/);
 });
 
-test("relay-plugin-host R6.S2: the release notes of 0.7.0 say that nothing changes for owners, and the release uses them", () => {
-  const notes = readFileSync(`${root}release-notes/0.7.0.md`, "utf8");
-  assert.match(notes, /\*\*Nothing changes for owners\.\*\*/);
+test("relay-plugins-only: the release notes of 0.8.0 tell the owner to keep the settings, and the release uses them", () => {
+  const notes = readFileSync(`${root}release-notes/0.8.0.md`, "utf8");
+  assert.match(notes, /\*\*Keep your settings\.\*\*/);
+  assert.match(notes, /\*\*The first start moves your data one time\.\*\*/);
   assert.match(notes, /RELAY_PLUGIN/);
   const release = readFileSync(`${root}.github/workflows/release.yml`, "utf8");
   assert.match(release, /release-notes\/\$version\.md/);
 });
 
-test("relay-plugin-host R6.S1: the README explains a store plugin and keeps JSON the default", () => {
+test("relay-plugin-host R6.S1: the README explains another plugin, and plugin-json stays the default", () => {
   const readme = readFileSync(`${root}README.md`, "utf8");
-  const section = readme.slice(readme.indexOf("### A store plugin"), readme.indexOf("### Switch between stores"));
-  assert.match(section, /plugin-json/);
-  assert.match(section, /plugin-temporal/);
+  const section = readme.slice(readme.indexOf("### Another plugin"), readme.indexOf("### Upgrade from a relay with a built-in store"));
   assert.match(section, /RELAY_PLUGIN_URL/);
-  assert.match(readme, /The JSON store stays the default/);
+  assert.match(section, /leave `RELAY_STORE` empty/);
+  assert.match(readme, /`RELAY_STORE=json`, the default/);
 });
 
 test("review: the chart refuses store: plugin alone, takes plugin.url, mounts the data volume in a sidecar with dataPath, and renders a values file with no plugin key", (t) => {
@@ -183,4 +198,116 @@ test("review: the Compose sidecar example names its volume under volumes", () =>
   const compose = readFileSync(`${root}compose.yaml`, "utf8");
   assert.match(compose, /^\s*#\s+- plugin-data:\/data$/m);
   assert.match(compose, /^volumes:\n[\s\S]*^\s*# plugin-data:$/m);
+});
+
+/** The [name] sections of plugins.pin: key=value pairs, comments removed. */
+function readPin(text: string): Map<string, Map<string, string>> {
+  const sections = new Map<string, Map<string, string>>();
+  let current: Map<string, string> | null = null;
+  for (const raw of text.split("\n")) {
+    const line = raw.replace(/#.*/, "").replace(/\s/g, "");
+    if (!line) continue;
+    const head = /^\[(.+)\]$/.exec(line);
+    if (head) {
+      current = new Map();
+      sections.set(head[1], current);
+      continue;
+    }
+    const at = line.indexOf("=");
+    if (current && at > 0) current.set(line.slice(0, at), line.slice(at + 1));
+  }
+  return sections;
+}
+
+test("relay-plugins-only R1.S1: plugins.pin pins both plugins, and the image copies both binaries", () => {
+  const pin = readPin(readFileSync(`${root}plugins.pin`, "utf8"));
+  for (const name of ["plugin-json", "plugin-temporal"]) {
+    const s = pin.get(name);
+    assert.ok(s, `plugins.pin has a [${name}] section`);
+    assert.equal(s.get("repo"), `spec-studio-app/${name}`);
+    if (s.has("version")) {
+      for (const platform of ["linux_amd64", "linux_arm64"]) assert.match(s.get(`sha256.${platform}`) ?? "", /^[0-9a-f]{64}$/, `${name} ${platform}`);
+    } else {
+      assert.match(s.get("ref") ?? "", /^[0-9a-f]{40}$/, `${name} has a version or a full commit ref`);
+    }
+  }
+  const dockerfile = readFileSync(`${root}Dockerfile`, "utf8");
+  assert.match(dockerfile, /scripts\/fetch-plugins\.sh "\$\{TARGETPLATFORM/);
+  assert.match(dockerfile, /COPY --from=plugins \/out\/plugin-json \/out\/plugin-temporal \/usr\/local\/lib\/relay\/plugins\//);
+  const release = readFileSync(`${root}.github/workflows/release.yml`, "utf8");
+  assert.match(release, /build-args: PLUGINS_RELEASE=1/);
+});
+
+test("relay-plugins-only R1.S2: a wrong checksum stops the fetch, and the message names the plugin and the platform", () => {
+  const dir = mkdtempSync(join(tmpdir(), "relay-fetch-"));
+  try {
+    const content = join(dir, "content");
+    execFileSync("mkdir", ["-p", content]);
+    writeFileSync(join(content, "plugin-json"), "#!/bin/sh\n");
+    execFileSync("tar", ["-czf", join(dir, "plugin-json_9.9.9_linux_amd64.tar.gz"), "-C", content, "plugin-json"]);
+    writeFileSync(join(dir, "plugins.pin"), `[plugin-json]\nrepo=spec-studio-app/plugin-json\nversion=9.9.9\nsha256.linux_amd64=${"0".repeat(64)}\n`);
+    let stderr = "";
+    let status = 0;
+    try {
+      execFileSync(`${root}scripts/fetch-plugins.sh`, ["linux/amd64", join(dir, "out")], {
+        env: { ...process.env, PIN: join(dir, "plugins.pin"), PLUGIN_URL_BASE: `file://${dir}`, PLUGINS_ONLY: "plugin-json" },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (error) {
+      status = (error as { status: number }).status;
+      stderr = String((error as { stderr: Buffer }).stderr);
+    }
+    assert.equal(status, 1);
+    assert.match(stderr, /plugin-json: the SHA-256 of plugin-json_9\.9\.9_linux_amd64\.tar\.gz for linux\/amd64/);
+    // With the right sum, the binary arrives.
+    const sum = createHash("sha256").update(readFileSync(join(dir, "plugin-json_9.9.9_linux_amd64.tar.gz"))).digest("hex");
+    writeFileSync(join(dir, "plugins.pin"), `[plugin-json]\nrepo=spec-studio-app/plugin-json\nversion=9.9.9\nsha256.linux_amd64=${sum}\n`);
+    execFileSync(`${root}scripts/fetch-plugins.sh`, ["linux/amd64", join(dir, "out")], {
+      env: { ...process.env, PIN: join(dir, "plugins.pin"), PLUGIN_URL_BASE: `file://${dir}`, PLUGINS_ONLY: "plugin-json" },
+      stdio: "ignore",
+    });
+    assert.equal(readFileSync(join(dir, "out", "plugin-json"), "utf8"), "#!/bin/sh\n");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("relay-plugins-only R1: a release refuses a ref pin", () => {
+  const dir = mkdtempSync(join(tmpdir(), "relay-fetch-"));
+  try {
+    writeFileSync(join(dir, "plugins.pin"), `[plugin-temporal]\nrepo=spec-studio-app/plugin-temporal\nref=${"a".repeat(40)}\n`);
+    let stderr = "";
+    try {
+      execFileSync(`${root}scripts/fetch-plugins.sh`, ["linux/amd64", join(dir, "out")], {
+        env: { ...process.env, PIN: join(dir, "plugins.pin"), PLUGINS_RELEASE: "1", PLUGINS_ONLY: "plugin-temporal" },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      assert.fail("the fetch must fail");
+    } catch (error) {
+      stderr = String((error as { stderr?: Buffer }).stderr ?? "");
+    }
+    assert.match(stderr, /A release needs version= and its checksums/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("relay-plugins-only R3.S1: the built-in stores are gone, and only src/handoff/ holds Temporal workflows or a worker", () => {
+  for (const gone of ["src/store/json", "src/store/temporal.ts", "src/mirror.ts", "src/deskMirror.ts", "src/configStore.ts", "src/startup.ts", "src/worker.ts", "src/workflows"]) {
+    assert.equal(existsSync(`${root}${gone}`), false, `${gone} must not exist`);
+  }
+  const offenders: string[] = [];
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir)) {
+      const path = join(dir, name);
+      if (statSync(path).isDirectory()) {
+        if (path === join(root, "src", "handoff")) continue;
+        walk(path);
+      } else if (name.endsWith(".ts") && /@temporalio\/(worker|workflow)/.test(readFileSync(path, "utf8"))) {
+        offenders.push(path.slice(root.length));
+      }
+    }
+  };
+  walk(join(root, "src"));
+  assert.deepEqual(offenders, []);
 });

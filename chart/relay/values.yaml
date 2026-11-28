@@ -1,20 +1,22 @@
 # The relay keeps one agent connection from the Mac in its process.
 # Run one replica only.
 
-# Where the relay keeps its state: json or temporal (or a plugin, below).
-#   json: files on a persistent volume (see persistence). No other service.
-#         The state is in the files of one pod, so the chart runs one replica
-#         with the Recreate strategy.
-#   temporal: your own Temporal (see temporal and secrets.payloadKeys).
+# The relay keeps its state only in a backend plugin. The image bundles two:
+#   json: plugin-json, files on a persistent volume (see persistence). No
+#         other service. The state is in the files of one pod, so the chart
+#         runs one replica with the Recreate strategy.
+#   temporal: plugin-temporal on your own Temporal (see temporal and
+#         secrets.payloadKeys). With no bucket, the pod also gets the volume
+#         for plugin-temporal's blobs.
 # Empty: temporal when temporal.address is set, else json.
-# A switch between stores starts with an empty store: switch when no message
-# waits (see the README).
+# An upgrade from a relay with a built-in store keeps the same values: the
+# first start moves the old data into the plugin (see the README).
 store: ""
 
-# A backend plugin as the relay's store (optional). Leave it empty for the
-# store above. Set one of plugin.command, plugin.url and plugin.sidecar, and
-# leave store empty.
-# See "A store plugin" in the README.
+# Another backend plugin as the relay's store (optional). Leave it empty for
+# a bundled plugin above. Set one of plugin.command, plugin.url and
+# plugin.sidecar, and leave store empty.
+# See "Another plugin" in the README.
 plugin:
   # A plugin command in the image, with its arguments (RELAY_PLUGIN). The pod
   # gets the data volume at /data for the plugin's files.
@@ -48,7 +50,7 @@ plugin:
     # a plugin that keeps files loses them at each pod restart.
     dataPath: ""
 
-# The volume at /data: for the JSON store, for a plugin command in the image,
+# The volume at /data: for plugin-json, for plugin-temporal with no bucket, for a plugin command in the image,
 # or for a sidecar with plugin.sidecar.dataPath.
 persistence:
   size: 1Gi
@@ -72,7 +74,7 @@ publicUrl: ""
 # A name for this deploy. Two relays on one Temporal namespace need two names.
 deployId: default
 
-# The Temporal settings (store: temporal only).
+# The Temporal settings of plugin-temporal (store: temporal only).
 temporal:
   # host:port of the Temporal frontend, or of Temporal Cloud.
   address: ""

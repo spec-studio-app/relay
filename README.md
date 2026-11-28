@@ -4,17 +4,19 @@ The Spec Studio relay is a remote MCP server that you host yourself. Claude AI (
 
 New to the relay? The [relay guide](https://spec-studio-app.github.io/site/guides/relay/) takes you from no relay to Claude AI reading a spec, and [Relay backends](https://spec-studio-app.github.io/site/guides/backends/) explains each store, bucket and hosting choice. This README is the full reference.
 
-The relay keeps a copy of each spec, so Claude AI can read the specs and leave messages while the Mac is offline. It keeps the copy in one of two stores:
+The relay keeps a copy of each spec, so Claude AI can read the specs and leave messages while the Mac is offline. A backend plugin keeps the copy: the relay has no store of its own. The relay image includes two plugins:
 
-- **The JSON store** (the default): JSON files on a volume. The relay is one container and a volume, with no other service.
-- **The Temporal store**: your own Temporal namespace (Temporal Cloud or self-hosted). Use it when you already run Temporal.
+- **plugin-json** (`RELAY_STORE=json`, the default): JSON files on a volume. The relay is one container and a volume, with no other service.
+- **plugin-temporal** (`RELAY_STORE=temporal`): your own Temporal namespace (Temporal Cloud or self-hosted). The Temporal event history of each spec is its record. When the Mac's plugin-temporal uses the same namespace and deploy ID, the relay and the Mac share one store.
+
+You can also give the relay another plugin (see [Another plugin](#another-plugin)).
 
 The Mac opens no port: the Spec Studio agent on the Mac connects out to the relay.
 
 ```
 Claude AI ──HTTPS (OAuth)──▶ relay ◀──WebSocket── studio agent (Mac)
                                │
-                 JSON files on a volume, or Temporal (spec mirror, desks, inboxes, sign-ins)
+                 backend plugin: plugin-json (files on a volume) or plugin-temporal (Temporal)
                  S3 bucket (attachments, optional)
 ```
 
@@ -22,11 +24,11 @@ Claude AI ──HTTPS (OAuth)──▶ relay ◀──WebSocket── studio age
 
 - A public HTTPS address for the relay, for example `https://relay.example.com`.
 - The owner password, as a bcrypt hash.
-- For the JSON store: a persistent volume for the relay's data folder.
-- For the Temporal store: a Temporal namespace, and the payload keys from `relay keys`.
+- For plugin-json: a persistent volume for the relay's data folder.
+- For plugin-temporal: a Temporal namespace (Temporal Server 1.27 or later, or Temporal Cloud), and the payload keys from `relay keys`.
 - Optional: a private S3-compatible bucket for attachments (Cloudflare R2 is the default choice).
 
-Run one relay process for each deploy. The relay keeps the one agent connection from the Mac in its process, so do not run two replicas of one deploy. With the JSON store, the state is in the files of that one process too.
+Run one relay process for each deploy. The relay keeps the one agent connection from the Mac in its process, so do not run two replicas of one deploy. With plugin-json, the state is in the files of that one process too.
 
 ## Step 1: Make the password hash
 
@@ -38,56 +40,63 @@ printf '%s' 'your password' | docker run --rm -i ghcr.io/spec-studio-app/relay p
 
 ## Step 2: Choose the store
 
-`RELAY_STORE` selects the store: `json` or `temporal`. When it is not set, the relay uses the Temporal store if `TEMPORAL_ADDRESS` is set, else the JSON store. At start, the relay logs the store and the reason (`store_selected`). The relay can also keep its state in a backend plugin (see [A store plugin](#a-store-plugin)). The JSON store stays the default: with none of these settings, nothing changes.
+The relay keeps its state only in a backend plugin. `RELAY_STORE` selects one of the two plugins in the image: `json` or `temporal`. When `RELAY_STORE` is not set, the relay uses plugin-temporal if `TEMPORAL_ADDRESS` is set, else plugin-json. The relay starts the plugin as its child process. At start, the relay logs the store and the reason (`store_selected`), and the plugin's name and version (`plugin_started`).
 
-### The JSON store (the default)
+The image includes these versions (from `plugins.pin` in this repo):
 
-The relay keeps its state in `RELAY_DATA_DIR` (default `/data`). Mount a persistent volume there: without a volume, the state is lost with the container. The image runs as uid 1000, and the folder must be writable by that user. When it is not, the relay stops at start with a message that names `RELAY_DATA_DIR`.
+| Plugin | Version | In the image |
+|---|---|---|
+| [plugin-json](https://github.com/spec-studio-app/plugin-json) | 0.2.0 | `/usr/local/lib/relay/plugins/plugin-json` |
+| [plugin-temporal](https://github.com/spec-studio-app/plugin-temporal) | 0.1.0 | `/usr/local/lib/relay/plugins/plugin-temporal` |
+
+### plugin-json (the default)
+
+plugin-json keeps the relay's state in `RELAY_DATA_DIR` (default `/data`). Mount a persistent volume there: without a volume, the state is lost with the container. The image runs as uid 1000, and the folder must be writable by that user. When it is not, the relay stops at start with a message that names `RELAY_DATA_DIR`.
 
 There is nothing more to set up.
 
-### The Temporal store
+### plugin-temporal
 
-Set `TEMPORAL_ADDRESS` (or `RELAY_STORE=temporal` with `TEMPORAL_ADDRESS`), `PAYLOAD_KEYS`, and the other Temporal settings below.
+Set `RELAY_STORE=temporal` (or only `TEMPORAL_ADDRESS`), `TEMPORAL_ADDRESS`, `PAYLOAD_KEYS`, and the other Temporal settings below. The relay gives plugin-temporal these settings:
 
-Make the payload keys. The relay encrypts every Temporal payload with them. Keep a copy in a safe place: without the same keys, the relay cannot read its data. The relay refuses a payload that is not encrypted with one of its keys. Each update input also names its workflow and the time it was made, and the workflows refuse a copy for another workflow or one older than 5 minutes. So a person who can write to the namespace but has no key cannot make new input for the relay's workflows; they can only send a copy of a recent update again to the same workflow.
+| Relay setting | plugin-temporal setting |
+|---|---|
+| `TEMPORAL_ADDRESS` | `address` |
+| `TEMPORAL_NAMESPACE` | `namespace` |
+| `TEMPORAL_AUTH`, `TEMPORAL_API_KEY`, `TEMPORAL_TLS_CERT`, `TEMPORAL_TLS_KEY` | `auth`, `api_key`, `tls_cert`, `tls_key` |
+| `PAYLOAD_KEYS` | `payload_keys` |
+| `DEPLOY_ID` | `deploy_id` |
+| `TASK_QUEUE` | `task_queue` |
+| `BUCKET_*` | `bucket_*` (plugin-temporal writes only under `_plugin-temporal/` in the bucket) |
+| `RELAY_DATA_DIR` (with no bucket) | `blob_dir` = `<RELAY_DATA_DIR>/blobs` |
+
+Make the payload keys. plugin-temporal encrypts every Temporal payload with them. Keep a copy in a safe place: without the same keys, nobody can read the data.
 
 ```sh
 docker run --rm ghcr.io/spec-studio-app/relay keys
 ```
 
-#### Temporal Cloud
+- **Temporal Cloud**: make a namespace and an API key for it. Set `TEMPORAL_ADDRESS` to `<namespace>.<account>.tmprl.cloud:7233` (or the regional API key endpoint), `TEMPORAL_NAMESPACE` to `<namespace>.<account>`, and `TEMPORAL_API_KEY`. For mTLS, set `TEMPORAL_TLS_CERT` and `TEMPORAL_TLS_KEY` in place of the API key. plugin-temporal needs no search attribute.
+- **Self-hosted Temporal**: Temporal Server 1.27 or later. Set `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE`, and make the namespace first. Use `TEMPORAL_AUTH=plain` (the default) for a frontend with no TLS, `tls` for server TLS, or `mtls` with `TEMPORAL_TLS_CERT` and `TEMPORAL_TLS_KEY`.
 
-1. Make a namespace, and an API key for it.
-2. Add the search attributes of the relay to the namespace. The relay cannot add them on Temporal Cloud. At start it prints the attributes that are missing and stops.
+#### Share the store with the Mac
 
-| Name | Type |
-|---|---|
-| RepoKey | Keyword |
-| SpecSlug | Keyword |
-| SpecTitle | Text |
-| Stage | Keyword |
-| Status | Keyword |
-| Mode | Keyword |
-| NeedsYou | Bool |
-| PendingForMac | Bool |
-| PendingForCoordinator | Bool |
-| RelayDeployId | Keyword |
+plugin-temporal gives a store ID: `temporal:<namespace>/<namespace ID>/<deploy ID>`. The relay sends it to the Mac in its welcome. When the Mac's plugin-temporal gives the same store ID, the Mac and the relay use one store, and the Mac sends only the position of its new lines, not the lines.
 
-```sh
-tcld namespace search-attributes add -n <namespace>.<account> --sa "RepoKey=Keyword"
-# ... one line for each attribute
-```
+To get the same store ID on the Mac, open Spec Studio > Settings > Backend, choose plugin-temporal, and set:
 
-3. Set `TEMPORAL_ADDRESS` to `<namespace>.<account>.tmprl.cloud:7233` (or the regional API key endpoint), `TEMPORAL_NAMESPACE` to `<namespace>.<account>`, and `TEMPORAL_API_KEY`. For mTLS instead of an API key, set `TEMPORAL_TLS_CERT` and `TEMPORAL_TLS_KEY`. The relay knows Temporal Cloud from the API key or from a `*.tmprl.cloud` address. On Temporal Cloud it never registers a namespace or search attributes: it prints each missing attribute with its type and stops.
+- the same Temporal server, namespace (`TEMPORAL_NAMESPACE`) and `deploy_id` (`DEPLOY_ID`). The store ID holds the namespace ID, which comes from the server;
+- the same payload keys (`PAYLOAD_KEYS`);
+- the same task queue (`TASK_QUEUE`, `task_queue`), when you set one: each side starts and runs the workflows on its own task queue;
+- the same bucket (`BUCKET_*`), so that each side can read the blobs and the exports of the other;
+- the same plugin-temporal version as the relay image;
+- an address of that Temporal that the Mac can reach. The address is not part of the store ID.
 
-#### Self-hosted Temporal
+Keep the Temporal frontend private. Reach it over a VPN or a private network, or use TLS with mTLS or an API key (`TEMPORAL_AUTH`). Do not open a frontend with `TEMPORAL_AUTH=plain` to the internet: anyone who reaches it can read the workflow list and stop or delete the workflows, and these workflows are the only store of your specs.
 
-Set `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE`. At start, the relay registers the namespace (30 days of retention) when it does not exist, and it registers the search attributes. Use `TEMPORAL_AUTH=plain` (the default) for a frontend with no TLS, `tls` for server TLS, or `mtls` with `TEMPORAL_TLS_CERT` and `TEMPORAL_TLS_KEY`.
+### Another plugin
 
-### A store plugin
-
-A backend plugin is a separate program that keeps the relay's data. The relay keeps all the rules; the plugin only stores documents and events. The [plugin protocol](https://github.com/spec-studio-app/plugin-sdk/blob/main/PROTOCOL.md) defines the calls. The official plugins are [plugin-json](https://github.com/spec-studio-app/plugin-json) and [plugin-temporal](https://github.com/spec-studio-app/plugin-temporal). A later relay version uses them for `RELAY_STORE=json` and `RELAY_STORE=temporal`; this version keeps its built-in stores for those settings.
+A backend plugin is a separate program that keeps the relay's data. The relay keeps all the rules; the plugin only stores documents and events. The [plugin protocol](https://github.com/spec-studio-app/plugin-sdk/blob/main/PROTOCOL.md) defines the calls.
 
 Use one of these settings, and leave `RELAY_STORE` empty:
 
@@ -96,19 +105,22 @@ Use one of these settings, and leave `RELAY_STORE` empty:
 
 Each `RELAY_PLUGIN_<NAME>` setting goes to the plugin as the setting `<name>`, in lowercase. For example `RELAY_PLUGIN_ADDRESS=temporal:7233` is the plugin setting `address`. The plugin's README names its settings.
 
-At start, the relay logs the plugin's name, version, repo and capabilities (`plugin_handshake`). When the plugin does not start, or refuses the settings, the relay stops with a message that gives the plugin's reason and what to check. When a plugin from `RELAY_PLUGIN` exits, the relay logs the exit code and the last lines of its stderr, and starts it again after 250 ms, then twice as long each time, at most 30 s. Meanwhile, the tools answer "The relay's store is not available". A sidecar is never stopped by the relay: its own container stop shuts it down.
+When the plugin does not start, or refuses the settings, the relay stops with a message that gives the plugin's reason and what to check. A secret value in that message shows as `[secret]`. When a plugin that the relay started exits, the relay logs the exit code and the last lines of its stderr, and starts it again after 250 ms, then twice as long each time, at most 30 s. Meanwhile, the tools answer "The relay's store is not available". The relay never stops a sidecar: its own container stop shuts it down.
 
 The Compose file and the Helm chart have the settings and an example of a sidecar. In the chart, use `plugin.command`, `plugin.url` (a plugin service) or `plugin.sidecar` (with `plugin.sidecar.dataPath` for a plugin that keeps files).
 
-### Switch between stores
+### Upgrade from a relay with a built-in store
 
-The relay does not move data from one store to the other. A relay on a new store starts empty:
+Relay 0.6 and older had two built-in stores: a JSON store and a Temporal store with the relay's own workflows. This version removes them. Upgrade the image and keep the same settings: the first start moves the data into the plugin one time. The Mac keeps its pairing, and Claude AI keeps its sign-in.
 
-- The Mac fills the new store with a short first sync of each spec (its state, its last 20 activity lines and its messages for Claude AI) when it has no sync cursors. So on the Mac, run `studio agent unpair --force` (it removes the pairing and the cursors on this Mac only), then pair again (Step 5).
-- The messages that wait for the Mac in the old store are lost, and so are the messages for Claude AI that it did not read. So switch when no message waits: the Mac is online and took every message, and Claude AI read its messages.
-- The pairing and the sign-ins are in the store too. After the switch, sign in to the connector in Claude AI again.
+- **From the built-in JSON store**: the relay starts plugin-json on the same `RELAY_DATA_DIR` with the same `DEPLOY_ID` (plugin-json imports only the files of that deploy ID). plugin-json imports the old files (`config.json`, `pair-code.json`, `closed.json`, `specs/` and `desks/`), keeps a copy in `backup-relay-json-<time>/`, and removes the old files. Then the relay adds its attributes to the imported documents (log event `imported_documents_repaired`). A bad old file stops the start with a message that names the file, and changes nothing.
+- **From the built-in Temporal store**: the relay starts plugin-temporal on the same namespace, `DEPLOY_ID`, `TASK_QUEUE` and `PAYLOAD_KEYS`. Before the plugin starts, the relay runs its old worker one time: each open spec, desk and relay-config workflow of this deploy ID gets the `handoff` update and continues as new as a plugin-temporal workflow with the same workflow ID (see [HANDOFF.md](https://github.com/spec-studio-app/plugin-temporal/blob/main/HANDOFF.md)). Then the relay stops the old worker and starts the plugin. The old worker and the plugin never run on one task queue at the same time. Then, one time, the relay writes a closed-spec record for each spec workflow that closed in the namespace's retention. The log has the counts (`handoff_moved_all`, `handoff_closed_specs`) and each workflow that failed (`handoff_failed`). A failure stops the start; the next start moves the workflows that are still open. The old worker can log a warning that it cannot run the type `SpecStudioEntity`: that is the first task of a moved workflow. Temporal tries that task again after a short delay, and plugin-temporal takes it. So for some seconds after the start, a moved spec can be missing from a list, and a waiting message goes to the Mac at the next scan (at most 60 seconds).
 
-An upgrade from relay 0.3 keeps Temporal: the old settings set `TEMPORAL_ADDRESS`, so the relay uses the Temporal store. With the Compose `dev` profile of 0.3, add `TEMPORAL_ADDRESS=temporal:7233` to `.env`: the 0.4 `compose.yaml` no longer sets it.
+The port opens only after the move, so no call comes during the move. A start with nothing to move loads no old workflow code.
+
+With Helm, upgrade the chart together with the image: the 0.8.0 chart has a startup probe of up to 5 minutes for the first start. A relay 0.3 Compose `dev` profile is a test setup. Since 0.4, its dev Temporal keeps its data in another volume, so the upgrade starts with no data: set `TEMPORAL_ADDRESS=temporal:7233` in `.env`, then pair the Mac again and sign in to the connector again.
+
+To go back to an older relay after the move: from plugin-json, stop the relay, copy the files from the backup folder to the data folder, and remove `layout.json` and `state/`. From plugin-temporal, the open workflows are plugin workflows now, and an older relay cannot run them: stay on this version and correct forward.
 
 ## Step 3: Make the bucket (optional)
 
@@ -145,9 +157,9 @@ Then run:
 docker compose up
 ```
 
-The relay uses the JSON store, with its data in the Docker volume `relay-data`.
+The relay uses plugin-json, with its data in the Docker volume `relay-data`.
 
-With your own Temporal, also set `TEMPORAL_ADDRESS`, `PAYLOAD_KEYS` and the other Temporal settings in `.env`. To try the Temporal store with a local Temporal dev server (data in a Docker volume, Web UI on port 8233 of this machine only, because it has no sign-in), set `TEMPORAL_ADDRESS=temporal:7233` and `PAYLOAD_KEYS` in `.env`, then run:
+With your own Temporal, also set `TEMPORAL_ADDRESS`, `PAYLOAD_KEYS` and the other Temporal settings in `.env`. To try plugin-temporal with a local Temporal dev server (data in a Docker volume, Web UI on port 8233 of this machine only, because it has no sign-in), set `TEMPORAL_ADDRESS=temporal:7233` and `PAYLOAD_KEYS` in `.env`, then run:
 
 ```sh
 docker compose --profile dev up
@@ -157,7 +169,7 @@ Put an HTTPS proxy (Caddy, Traefik, Cloudflare Tunnel) in front of port 8760.
 
 ### Helm
 
-With the JSON store (the default), the chart makes a PersistentVolumeClaim (`persistence.size`, default 1Gi) and keeps it when the release is removed:
+With plugin-json (the default), the chart makes a PersistentVolumeClaim (`persistence.size`, default 1Gi) and keeps it when the release is removed:
 
 ```sh
 helm install relay oci://ghcr.io/spec-studio-app/charts/relay --version <version> \
@@ -169,7 +181,7 @@ helm install relay oci://ghcr.io/spec-studio-app/charts/relay --version <version
 
 Set `persistence.existingClaim` to use a claim that you made, and `persistence.storageClass` for a storage class. The chart runs one replica with the `Recreate` strategy, so an old pod and a new pod never write the files at the same time.
 
-With Temporal:
+With plugin-temporal:
 
 ```sh
 helm install relay oci://ghcr.io/spec-studio-app/charts/relay --version <version> \
@@ -180,7 +192,7 @@ helm install relay oci://ghcr.io/spec-studio-app/charts/relay --version <version
   --set existingSecret=relay-secrets
 ```
 
-The Secret `existingSecret` has the key `OWNER_PASSWORD_HASH`, and as needed `PAYLOAD_KEYS` (Temporal), `TEMPORAL_API_KEY`, `TEMPORAL_TLS_CERT`, `TEMPORAL_TLS_KEY`, `BUCKET_ACCESS_KEY`, `BUCKET_SECRET_KEY` and `PLUGIN_TOKEN` (a plugin sidecar, or a plugin service with a token). Or leave `existingSecret` empty and set `secrets.*` in your values: the chart then makes the Secret. Set `ingress.enabled=true` and `ingress.host` for an Ingress. See `chart/relay/values.yaml` for all values. When `store` is empty, the chart uses the relay's rule: `temporal` when `temporal.address` is set, else `json`.
+The Secret `existingSecret` has the key `OWNER_PASSWORD_HASH`, and as needed `PAYLOAD_KEYS` (plugin-temporal), `TEMPORAL_API_KEY`, `TEMPORAL_TLS_CERT`, `TEMPORAL_TLS_KEY`, `BUCKET_ACCESS_KEY`, `BUCKET_SECRET_KEY` and `PLUGIN_TOKEN` (a plugin sidecar, or a plugin service with a token). Or leave `existingSecret` empty and set `secrets.*` in your values: the chart then makes the Secret. Set `ingress.enabled=true` and `ingress.host` for an Ingress. See `chart/relay/values.yaml` for all values. When `store` is empty, the chart uses the relay's rule: `temporal` when `temporal.address` is set, else `json`.
 
 ### Docker
 
@@ -198,14 +210,14 @@ It works once, for 24 hours. On the Mac, run:
   studio agent pair wss://relay.example.com/agent K7QM-2XRD-9VHP
 ```
 
-Enter the relay URL and the code in Spec Studio > Settings (⌘,) > Remote Relay, or run the `studio agent pair` command. The code works once. For a new code, run `relay pair-code` where the relay runs (with the JSON store, on the same data folder):
+Enter the relay URL and the code in Spec Studio > Settings (⌘,) > Remote Relay, or run the `studio agent pair` command. The code works once. For a new code, run `relay pair-code` where the relay runs, with the same settings (with plugin-json, on the same data folder). The relay can keep running:
 
 ```sh
 docker compose exec relay relay pair-code
 kubectl exec deploy/relay -- relay pair-code
 ```
 
-With a plugin from `RELAY_PLUGIN` that locks its storage, the command cannot run next to the relay (see [A store plugin](#a-store-plugin)). Stop the relay, run the command in a new container with the same settings, and start the relay again:
+With a plugin from `RELAY_PLUGIN` that locks its storage, the command cannot run next to the relay (see [Another plugin](#another-plugin)). Stop the relay, run the command in a new container with the same settings, and start the relay again:
 
 ```sh
 docker compose stop relay
@@ -259,15 +271,15 @@ Each repo has the switch "Claude AI can message this desk" in Spec Studio, Setti
 
 An older Spec Studio that does not know desks sends no desk state, so the relay has no desk for its repos, and messages to a desk fail.
 
-## The Temporal Web UI (Temporal store)
+## The Temporal Web UI (plugin-temporal)
 
-The payloads in Temporal are encrypted. The Web UI can show the payloads of the spec workflows through the codec endpoints of the relay:
+plugin-temporal encrypts its payloads with `PAYLOAD_KEYS`, with the relay's codec. The Web UI can show the payloads of the spec and desk workflows through the codec endpoints of the relay:
 
 1. Set `UI_ORIGIN` to the origin of the Web UI, for example `https://cloud.temporal.io` or `http://localhost:8233`.
 2. Open `https://relay.example.com/codec/signin` and sign in with the owner password. The sign-in lasts 12 hours.
 3. In the Web UI, set the codec endpoint to `https://relay.example.com/codec` and turn on "Include cross-origin credentials".
 
-The codec endpoints load only the data key. The payloads of the relay-config workflow (the hashes of the sign-ins and the agent secrets) stay encrypted. A relay on the JSON store has no codec endpoints (404).
+The codec endpoints load only the data key. The payloads of the relay-config workflow (the hashes of the sign-ins and the agent secrets) stay encrypted. A relay on plugin-json has no codec endpoints (404).
 
 ## Settings
 
@@ -276,32 +288,33 @@ The codec endpoints load only the data key. The payloads of the relay-config wor
 | `PUBLIC_URL` | yes | The public origin of the relay. It is the OAuth issuer. |
 | `OWNER_PASSWORD_HASH` | yes | The bcrypt hash of the owner password. |
 | `RELAY_STORE` | no | `json` or `temporal`. Default: `temporal` when `TEMPORAL_ADDRESS` is set, else `json`. |
-| `RELAY_DATA_DIR` | no | The folder of the JSON store. Default `/data`. |
-| `RELAY_PLUGIN` | no | A backend plugin command, with its arguments. See [A store plugin](#a-store-plugin). Not with `RELAY_STORE` or `RELAY_PLUGIN_URL`. |
+| `RELAY_DATA_DIR` | no | The data folder of plugin-json, and of plugin-temporal's blobs when no bucket is set. Default `/data`. |
+| `RELAY_PLUGIN_DIR` | no | The folder of the bundled plugins. Default `/usr/local/lib/relay/plugins`. |
+| `RELAY_PLUGIN` | no | A backend plugin command, with its arguments. See [Another plugin](#another-plugin). Not with `RELAY_STORE` or `RELAY_PLUGIN_URL`. |
 | `RELAY_PLUGIN_URL` | no | The URL of a backend plugin sidecar, for example `http://plugin:7070/rpc`. Not with `RELAY_STORE` or `RELAY_PLUGIN`. |
 | `RELAY_PLUGIN_TOKEN` | no | The token of the plugin sidecar. |
 | `RELAY_PLUGIN_<NAME>` | no | The plugin setting `<name>` (in lowercase). |
-| `PAYLOAD_KEYS` | Temporal | The codec keys, from `relay keys`. See below. |
+| `PAYLOAD_KEYS` | Temporal | The payload keys of plugin-temporal and the codec, from `relay keys`. See below. |
 | `TEMPORAL_ADDRESS` | Temporal | `host:port` of Temporal. |
 | `TEMPORAL_NAMESPACE` | no | The namespace. Default `default`. |
 | `TEMPORAL_AUTH` | no | `plain`, `tls`, `mtls` or `api-key`. Default: from the other Temporal settings, else `plain`. |
 | `TEMPORAL_API_KEY` | no | The API key (Temporal Cloud). |
 | `TEMPORAL_TLS_CERT`, `TEMPORAL_TLS_KEY` | no | The client certificate and key for mTLS: PEM text, or the path of a PEM file. |
 | `DEPLOY_ID` | no | The name of this deploy. Default `default`. Two relays on one namespace need two names. |
-| `TASK_QUEUE` | no | The task queue of the worker. Default `relay-<DEPLOY_ID>`. The relay-config workflow uses `<TASK_QUEUE>-config`. |
+| `TASK_QUEUE` | no | The task queue of plugin-temporal's workflows. Default `relay-<DEPLOY_ID>`. The relay config uses `<TASK_QUEUE>-config`. |
 | `BUCKET_ENDPOINT`, `BUCKET_NAME`, `BUCKET_ACCESS_KEY`, `BUCKET_SECRET_KEY` | no | The attachment bucket. Set all four, or none. |
 | `BUCKET_REGION` | no | The bucket region. Default `auto` (R2). |
 | `ATTACHMENT_MAX_BYTES` | no | The largest attachment. Default 10485760 (10 MB). |
-| `UI_ORIGIN` | no | The origin of the Temporal Web UI for the codec endpoints (Temporal store). |
+| `UI_ORIGIN` | no | The origin of the Temporal Web UI for the codec endpoints (plugin-temporal). |
 | `EXTRA_REDIRECT_URIS` | no | Comma-separated OAuth redirect URIs, besides the claude.ai and claude.com callbacks and loopback addresses. |
 | `PORT` | no | The HTTP port. Default 8760. |
 | `CALL_TIMEOUT_MS` | no | How long a tool call waits for the Mac. Default 90000. |
 
-The settings marked "Temporal" are required only with the Temporal store; the JSON store ignores the Temporal settings. A setting that is missing or not valid stops the start. The message names the setting and never shows its value.
+The settings marked "Temporal" are required only with plugin-temporal; plugin-json ignores the Temporal settings. A setting that is missing or not valid stops the start. The message names the setting and never shows its value.
 
 ### PAYLOAD_KEYS
 
-A comma-separated list of `<scope>:<key id>:<base64 key>`. The scope is `data` (the spec workflows) or `config` (the relay-config workflow). Each key is 32 random bytes. The first key of each scope encrypts. All keys of a scope decrypt, so you can change a key: put the new key first and keep the old key after it.
+A comma-separated list of `<scope>:<key id>:<base64 key>`. The scope is `data` (the spec and desk workflows) or `config` (the relay-config workflow). Each key is 32 random bytes. The first key of each scope encrypts. All keys of a scope decrypt, so you can change a key: put the new key first and keep the old key after it.
 
 ```
 PAYLOAD_KEYS=data:data-2:<new>,data:data-1:<old>,config:config-1:<key>
@@ -309,7 +322,7 @@ PAYLOAD_KEYS=data:data-2:<new>,data:data-1:<old>,config:config-1:<key>
 
 ## What the relay keeps
 
-Both stores keep the same data, with the same rules (the conformance tests run each rule on both stores):
+Each plugin keeps the same data. The relay applies the same rules on each plugin (the conformance tests run each rule on plugin-json and on a test plugin):
 
 - For each spec: the last state of the spec, the turn, the last 20 activity events, the messages that wait for the Mac and the messages for Claude AI. `repoKey` is the first 12 hex characters of the SHA-256 of the home repo path. When the spec is merged or dropped and no message waits, it stays for one more hour after its last update (so the attachment links in a read stay valid and late updates still apply). Then the relay removes the spec's attachments and its data; while it does that, it refuses new updates with a clear error. A sync frame that comes after that gets `synced` and starts nothing, except a first sync (`"first":true`, or a frame that starts at line 1): that is a new spec with the same slug, so it starts again. A first sync that comes while a finished spec is still kept starts it again as a new spec (the messages that waited for the Mac go back to Claude AI as errors) when the spec was dropped or the frame's state has another `createdAt`; the same merged spec sent again does not reset. While the relay removes the data, a first sync gets `synced` with an error, so the agent sends it again. A merged spec in its grace period still takes new states; a dropped one does not.
 - For each desk: the last state that the Mac sent (open or closed, the turn, whether Claude AI can message it, the reason when it cannot, and the relay's time of that state), the messages that wait for the Mac and the messages for Claude AI. A desk has no spec state and no activity events. Its record stays as long as the relay.
@@ -317,34 +330,22 @@ Both stores keep the same data, with the same rules (the conformance tests run e
 
 A restart loses no message and no sign-in.
 
-### In the JSON store
-
-- `config.json`: the deploy's data. It holds only hashes of secrets and tokens.
-- `pair-code.json`: the last pairing code from `relay pair-code` (a hash).
-- `specs/<hash>.json`: one file per spec. The name is a hash of the deploy ID, the repo key and the slug, so a slug never makes a path.
-- `desks/<hash>.json`: one file per desk. The name is a hash of the deploy ID and the repo key. A desk file that the relay cannot parse is logged (`desk_file_unreadable`) and moved aside as `<name>.unreadable`; the next desks frame from the Mac makes the desk again.
-- `closed.json`: the specs that the relay removed in the last 30 days, so `list_specs` with `all` still shows them and a late line starts nothing.
-
-Each write goes to a temporary file, and a rename replaces the old file, so a crash never leaves half a file. Only the relay process writes `config.json` and the spec files, and its writes of one file never interleave. `relay pair-code` writes only `pair-code.json`, each time with a new ID; the relay takes that code as its pairing code at its next call. The files are not encrypted: protect the volume as you protect the relay. A spec file that the relay cannot read or parse stops the start with a message that names the file (and the log event `spec_file_read_failed` or `spec_file_unreadable`), so nothing is lost or made again in silence. Correct the file (or its access), or remove it. To get a removed spec back in full, first run `studio agent unpair --force` on the Mac, then remove the file and start the relay, then pair the Mac again: with no cursors, the Mac sends a first sync of each spec. (If the relay starts before the unpair, the Mac's waiting lines make a part of the spec, and a later first sync does not fill it.) The relay does not run while the file is bad, so reach the volume with a one-off container: `docker compose run --rm --user 0 --entrypoint sh relay` with Compose (as root, so it can also correct the owner of a file), or a temporary pod that mounts the claim with Helm (scale the relay to 0 first).
-
-### In a store plugin
+### The documents in the plugin
 
 The relay writes the documents and streams that the protocol names (section 14 of `PROTOCOL.md`): `specs/<repoKey>:<slug>`, `closed-specs/<repoKey>:<slug>`, `desks/<repoKey>`, `relay/config`, and the streams `spec:<repoKey>:<slug>` and `desk:<repoKey>` when the plugin gives events. When the Mac uses the same store, the stream of a spec also holds the Mac's `activity` events. The relay removes a spec's stream with the spec only when the stream holds only its own events (`sync` and `message`); otherwise the stream stays, as the Mac's history. Each change is a read, the rule, and a write with the read version; when another process wrote first, the relay reads again (at most 5 times). The grace period of a finished spec is a timer in the relay, and the time of the last call is in the spec's document, so a restart keeps it. `relay pair-code` works next to a running relay on a sidecar. A plugin that `RELAY_PLUGIN` starts can lock its storage: then stop the relay, run `relay pair-code` with the same settings, and start the relay again.
 
-### In the Temporal store
+### With plugin-temporal
 
-- One workflow per spec, with the ID `spec-<deployId>-<repoKey>-<slug>`. `deployId` is `DEPLOY_ID`, so two relays on one namespace never share a spec workflow. The retention period of the namespace removes the history of a completed spec workflow.
-- One workflow per desk, with the ID `desk-<deployId>-<repoKey>` and the type `deskWorkflow`. The list of specs looks only at the type `specWorkflow`, so it never shows a desk. A desk workflow does not end: it continues as new after its update limit, as a spec workflow does.
-- One workflow per deploy, `relay-config-<DEPLOY_ID>`.
+plugin-temporal keeps one workflow for each spec (`spec-<deployId>-<repoKey>-<slug>`), one for each desk (`desk-<deployId>-<repoKey>`) and one for the relay config (`relay-config-<deployId>`). `DEPLOY_ID` is part of each ID, so two relays on one namespace never share a workflow. Each write is one workflow update, so the history of a spec is its full record. See the [plugin-temporal README](https://github.com/spec-studio-app/plugin-temporal) for the retention and the export of closed runs.
 
 ## The relay command
 
 ```
 relay [serve]     Run the relay.
-relay pair-code   Make a new pairing code. The old code stops working. With the Temporal
-                  store the relay must run; with the JSON store, use the same RELAY_DATA_DIR;
-                  with a store plugin, use the same RELAY_PLUGIN settings.
-relay keys        Print a new PAYLOAD_KEYS value (Temporal store).
+relay pair-code   Make a new pairing code. The old code stops working. Use the same
+                  settings as the relay. The relay can keep running, except with a
+                  RELAY_PLUGIN plugin that locks its storage.
+relay keys        Print a new PAYLOAD_KEYS value (plugin-temporal).
 relay password-hash
                   Read the owner password on stdin and print its bcrypt hash.
 ```
@@ -356,13 +357,15 @@ npm ci
 npm test
 ```
 
-The tests run each store. The rules of a spec, of a desk and of the deploy's data are in `src/workflows/specRules.ts`, `src/workflows/deskRules.ts` and `src/workflows/configRules.ts`, and the rules of the two inboxes that a spec and a desk share are in `src/workflows/inboxRules.ts`. The Temporal workflows and the JSON store both call them. `test/conformance.ts` and `test/deskStore.test.ts` run the same scenarios on each store. `test/replay.test.ts` replays workflow histories of relay 0.3, so a change of the workflow code that breaks a running workflow fails the tests.
+`npm test` first gets the bundled plugins for this computer into `.plugins/` (`scripts/fetch-plugins.sh`), when `RELAY_PLUGIN_DIR` is not set. A `ref=` pin in `plugins.pin` needs Go and git.
 
-The plugin store tests (`test/conformance.plugin.test.ts`, `test/pluginStore.test.ts` and the plugin part of `test/deskStore.test.ts`) run against the memory plugin of [plugin-sdk](https://github.com/spec-studio-app/plugin-sdk). Set `RELAY_TEST_PLUGIN` to a built memory plugin, or `PLUGIN_SDK_DIR` to a plugin-sdk checkout (the tests then build it with Go). Without them, these tests skip. CI builds the memory plugin at the commit in `src/vendor/plugin-sdk/SOURCE.md`, the commit of the copied host client.
+The rules of a spec, of a desk and of the deploy's data are in `src/rules/specRules.ts`, `src/rules/deskRules.ts` and `src/rules/configRules.ts`, and the rules of the two inboxes that a spec and a desk share are in `src/rules/inboxRules.ts`. The plugin store (`src/store/plugin/`) calls them, and `src/store/plugin/layout.ts` gives the documents. The behavior tests run on the bundled plugin-json. `test/conformance.ts` runs the same scenarios on plugin-json and on the memory plugin of [plugin-sdk](https://github.com/spec-studio-app/plugin-sdk) (set `RELAY_TEST_PLUGIN` to a built memory plugin, or `PLUGIN_SDK_DIR` to a plugin-sdk checkout).
+
+`src/handoff/` holds the old relay workflows, only for the one-time move to plugin-temporal. `test/replay.test.ts` replays workflow histories of relay 0.3 with them, `test/handoff.test.ts` runs the move end to end, and `test/legacyJson.test.ts` runs the JSON import on `test/fixtures/json-0.6/` (made by relay 0.6's own code, see `test/fixtures/make-json-0.6.mjs`). A later release removes `src/handoff/`.
 
 The Temporal tests run a Temporal dev server. They use the `temporal` CLI when `TEMPORAL_CLI` names it or when it is at `/opt/homebrew/bin/temporal`. Else the Temporal SDK downloads the dev server once.
 
-The wire contract between the relay and the Spec Studio agent (version 3) is in the Spec Studio repo, in `specs/studio-relay/wire.md`. Relay 0.3.0 and later speak version 3 only: they need Spec Studio v0.1.1 or later. When the agent connects, its hello gives its app version (`agentVersion`) and the wire versions that it speaks (`wires`; a hello with no list counts as `[version]`). The relay answers with a `welcome` that has the highest common wire version, the relay version and the relay's own `wires`. With no common version, the relay sends `{"type":"incompatible","tooOld":"app"|"relay","relayVersion":"...","wires":[3],"minAppVersion":"0.1.1","text":"..."}` and closes the connection with close code 4002 after 60 seconds (an app older than v0.1.1 ignores the frame and connects again 1 second after a close, so the wait limits its tries; until the close its tool calls still work). The close reason names the version that the side needs. The relay keeps the last hello in memory, and while it failed, each MCP tool result starts with a notice that names both versions and the time of the last sync. A frame that the relay refuses always gets an answer: a `sync` frame gets `synced` with an `error`, and another frame gets `{"type":"error","frame":"<type>","text":"<reason>"}`. The relay logs each refusal as `agent_frame_refused`. The agent sends the new activity lines of a spec from one drain in one `sync` frame (`"lines":[{"line":<n>,"event":{...}},...]`), with the state and the turn only when they changed; the store applies the frame as one update and answers `synced` with the last line. A spec with no cursor on the Mac gets a short first sync (`"first":true`): its last 20 lines and its earlier messages. The agent sends `{"type":"gone","spec":{"repoKey":"<repoKey>","slug":"<slug>"}}` when a spec that it synced no longer exists on the Mac. The relay marks the spec dropped (list_specs shows it only with `all`, send_message refuses it, and the messages that waited for the Mac go back to Claude AI as errors), ends it like a merged spec, and answers `{"type":"gone-ok","spec":{"repoKey":"<repoKey>","slug":"<slug>"}}`, so the agent can drop its cursor. A `gone-ok` with an `error` field means: send `gone` again later. The agent sends `{"type":"state","spec":{"repoKey":"<repoKey>","slug":"<slug>"},"state":{...},"turn":{"turn":"...","needsYou":true}|null}` when the state (`studio show --json`) or the turn of a spec changes with no new activity line. The relay replaces the mirror's state and turn (and, in the Temporal store, the search attributes NeedsYou, Status, Stage, Mode and SpecTitle), after the earlier `sync` frames of that spec. It keeps the line cursor and the events, sets the time of the copy (`syncedAt`) to the time of the frame, and ignores the frame for a spec that the store does not have or a dropped one. There is no answer frame. When the store fails, the relay keeps the newest state frame of the spec and tries it again every 30 seconds, until it applies, a newer `state` frame or a `sync` frame with a state comes for the spec, or the agent disconnects. After the welcome, and then every 60 seconds while the agent is connected, the relay looks for messages that wait for the Mac and sends each one once per connection (the Temporal search attributes are eventually consistent, so one look can miss a new message).
+The wire contract between the relay and the Spec Studio agent (version 3) is in the Spec Studio repo, in `specs/studio-relay/wire.md`. Relay 0.3.0 and later speak version 3 only: they need Spec Studio v0.1.1 or later. When the agent connects, its hello gives its app version (`agentVersion`) and the wire versions that it speaks (`wires`; a hello with no list counts as `[version]`). The relay answers with a `welcome` that has the highest common wire version, the relay version and the relay's own `wires`. With no common version, the relay sends `{"type":"incompatible","tooOld":"app"|"relay","relayVersion":"...","wires":[3],"minAppVersion":"0.1.1","text":"..."}` and closes the connection with close code 4002 after 60 seconds (an app older than v0.1.1 ignores the frame and connects again 1 second after a close, so the wait limits its tries; until the close its tool calls still work). The close reason names the version that the side needs. The relay keeps the last hello in memory, and while it failed, each MCP tool result starts with a notice that names both versions and the time of the last sync. A frame that the relay refuses always gets an answer: a `sync` frame gets `synced` with an `error`, and another frame gets `{"type":"error","frame":"<type>","text":"<reason>"}`. The relay logs each refusal as `agent_frame_refused`. The agent sends the new activity lines of a spec from one drain in one `sync` frame (`"lines":[{"line":<n>,"event":{...}},...]`), with the state and the turn only when they changed; the store applies the frame as one update and answers `synced` with the last line. A spec with no cursor on the Mac gets a short first sync (`"first":true`): its last 20 lines and its earlier messages. The agent sends `{"type":"gone","spec":{"repoKey":"<repoKey>","slug":"<slug>"}}` when a spec that it synced no longer exists on the Mac. The relay marks the spec dropped (list_specs shows it only with `all`, send_message refuses it, and the messages that waited for the Mac go back to Claude AI as errors), ends it like a merged spec, and answers `{"type":"gone-ok","spec":{"repoKey":"<repoKey>","slug":"<slug>"}}`, so the agent can drop its cursor. A `gone-ok` with an `error` field means: send `gone` again later. The agent sends `{"type":"state","spec":{"repoKey":"<repoKey>","slug":"<slug>"},"state":{...},"turn":{"turn":"...","needsYou":true}|null}` when the state (`studio show --json`) or the turn of a spec changes with no new activity line. The relay replaces the mirror's state and turn, after the earlier `sync` frames of that spec. It keeps the line cursor and the events, sets the time of the copy (`syncedAt`) to the time of the frame, and ignores the frame for a spec that the store does not have or a dropped one. There is no answer frame. When the store fails, the relay keeps the newest state frame of the spec and tries it again every 30 seconds, until it applies, a newer `state` frame or a `sync` frame with a state comes for the spec, or the agent disconnects. After the welcome, and then every 60 seconds while the agent is connected, the relay looks for messages that wait for the Mac and sends each one once per connection.
 
 The desks are an addition to version 3 (`specs/relay-desk-messages/wire-desks.md` in the Spec Studio repo). Each side turns them on only when the other side says that it knows them, so an older app or an older relay sees no new frame:
 
@@ -373,9 +376,9 @@ The desks are an addition to version 3 (`specs/relay-desk-messages/wire-desks.md
 - The agent sends the desk's replies in `{"type":"desk-sync","desk":{...},"lines":[{"line":<n>,"event":{...}}]}`. Each `message` event becomes a message for Claude AI; an ID that the desk has already is skipped. The relay answers `{"type":"desk-synced","desk":{...},"line":<n>}`, with an `error` field when the agent must send the lines again later.
 - `upload-url` takes `"desk":{...}` in place of `"spec"`. The object key is in the desk's own prefix.
 
-Archived repos are an addition to version 3 (`specs/pause-and-archive` in the Spec Studio repo). The `desks` frame, and also the hello, can have the field `"archivedRepos":["<repo path>",...]`: the paths of the repos that the user archived in Spec Studio. Send the full list in each `desks` frame, also when it is empty (`[]`), so that an unarchive reaches the relay. The relay keeps the newest list with its time, in the config of the store (`config.json`, or the relay-config workflow). A frame with no `archivedRepos` field keeps the last list. A list that is not an array of up to 1000 non-empty strings is ignored and logged as `agent_bad_archived_repos`. With no list (an older app), the relay counts no repo as archived.
+Archived repos are an addition to version 3 (`specs/pause-and-archive` in the Spec Studio repo). The `desks` frame, and also the hello, can have the field `"archivedRepos":["<repo path>",...]`: the paths of the repos that the user archived in Spec Studio. Send the full list in each `desks` frame, also when it is empty (`[]`), so that an unarchive reaches the relay. The relay keeps the newest list with its time, in the relay config of the store (the document `relay/config`). A frame with no `archivedRepos` field keeps the last list. A list that is not an array of up to 1000 non-empty strings is ignored and logged as `agent_bad_archived_repos`. With no list (an older app), the relay counts no repo as archived.
 
 The shared store is an addition to version 3 (contract 4 of `specs/plugins-are-the-backend` in the Spec Studio repo). It has two optional fields:
 
-- The relay's `welcome` has `"store":{"plugin":"<name>","storeId":"<id>"}` when the relay uses a store plugin that gave a `storeId` in its handshake. The relay offers protocol 1.0 and 1.1; a plugin gives a `storeId` only when the handshake chose 1.1. The relay on the JSON store, the Temporal store or a plugin with no `storeId` sends no `store`.
+- The relay's `welcome` has `"store":{"plugin":"<name>","storeId":"<id>"}` when the relay uses a store plugin that gave a `storeId` in its handshake. The relay offers protocol 1.0 and 1.1; a plugin gives a `storeId` only when the handshake chose 1.1. A relay on a plugin with no `storeId` sends no `store`.
 - When the app's store has the same `storeId`, the agent sends `{"type":"sync","spec":{...},"linesInStore":true,"first":true?,"turn":{...}|null?,"toLine":<n>?,"attachments":[{"line":<n>,"attachments":[...]}]?}`, with no `lines` and no `state`. The relay reads the Mac's state from the document `app-specs/<repoKey>:<slug>` and the events of type `activity` from the stream `spec:<repoKey>:<slug>` after its cursor (`app` in the spec's `specs` document). The n-th `activity` event of the stream is line n. The relay applies them with the rule of a `sync` frame and keeps the new cursor in the same write. It does not append them to the stream again, and a sync with nothing new changes nothing. A `first` sync reads the stream from its start and takes the short first-sync lines (the last 20, each earlier `message`, and the newest earlier status change when the 20 have none); the lines that the relay has already are skipped. The relay reads no line after `toLine` (the archive cut of an archived repo, or the line before a message whose files wait). From an app with no `toLine`, a spec of a repo in the archived list gets no line logged after that list's time. A line that is not a JSON object counts for the line number and is not mirrored. `attachments` gives, for a `message` line, its files as the Mac uploaded them (`objectKey`, or `error`); a file with neither gets an `error`, and no Mac-local `path` goes into the mirror. When the kept cursor no longer fits the stream (the plugin refuses it, or the Mac's state has another `createdAt` than the mirror), the relay reads from the stream's start as a first sync. The relay answers `{"type":"synced","spec":{...},"linesInStore":true,"line":<last line>}`, with an `error` field when it did not apply them. A relay with no `store` in its welcome, or a frame with `lines` or `state`, gets that answer with an `error`. The frames for messages, acks and desks do not change.

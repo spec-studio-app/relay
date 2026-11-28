@@ -28,13 +28,18 @@ jobs:
           path: .plugin-sdk
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version: "1.26"
           cache: false
       - name: Build the memory plugin
         run: |
           (cd .plugin-sdk/examples/memory && go build -o "$RUNNER_TEMP/memory" .)
           echo "RELAY_TEST_PLUGIN=$RUNNER_TEMP/memory" >> "$GITHUB_ENV"
           echo "RELAY_REQUIRE_PLUGIN=1" >> "$GITHUB_ENV"
+      # The bundled plugins of plugins.pin, for the tests of RELAY_STORE=json and temporal.
+      - name: Fetch the bundled plugins
+        run: |
+          scripts/fetch-plugins.sh linux/amd64 "$RUNNER_TEMP/plugins"
+          echo "RELAY_PLUGIN_DIR=$RUNNER_TEMP/plugins" >> "$GITHUB_ENV"
       # The tests run a Temporal dev server from the Temporal CLI.
       - name: Install the Temporal CLI
         run: |
@@ -54,3 +59,19 @@ jobs:
             --set temporal.address=temporal:7233 \
             --set secrets.ownerPasswordHash=x \
             --set secrets.payloadKeys=y > /dev/null
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: relay:test
+      # Both bundled plugins are in the image at the fixed path.
+      - name: Check the bundled plugins
+        run: |
+          docker run --rm --entrypoint sh relay:test -c 'test -x /usr/local/lib/relay/plugins/plugin-json && test -x /usr/local/lib/relay/plugins/plugin-temporal && test -s /etc/ssl/certs/ca-certificates.crt && /usr/local/lib/relay/plugins/plugin-temporal --version'

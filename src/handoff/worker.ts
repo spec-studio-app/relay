@@ -2,12 +2,12 @@
 // workflows (data key) and one for the relay-config workflow (config key).
 import { fileURLToPath } from "node:url";
 import { bundleWorkflowCode, Worker, type NativeConnection, type WorkflowBundleWithSourceMap } from "@temporalio/worker";
-import type { PayloadKeys } from "./config.js";
-import { configCodec, dataCodec } from "./codec.js";
-import { configTaskQueue } from "./temporal/connection.js";
-import type { Activities } from "./activities.js";
+import type { PayloadKeys } from "../config.js";
+import { configCodec, dataCodec } from "../codec.js";
+import { configTaskQueue } from "./connection.js";
+import type { Activities } from "../activities.js";
 
-export const WORKFLOWS_PATH = fileURLToPath(new URL("./workflows/index.js", import.meta.url));
+export const WORKFLOWS_PATH = fileURLToPath(new URL("./index.js", import.meta.url));
 
 let bundle: Promise<WorkflowBundleWithSourceMap> | null = null;
 

@@ -1,11 +1,11 @@
 import { after, before, beforeEach, test } from "node:test";
 import { randomBytes } from "node:crypto";
 import assert from "node:assert/strict";
-import type { TestWorkflowEnvironment } from "@temporalio/testing";
-import { eventually, harness, startTestServer } from "./temporal.js";
+type TestWorkflowEnvironment = { teardown(): Promise<void> };
+import { eventually, harness, startTestServer } from "./storeHarness.js";
 import { AGENT_SECRET, callTool, connectAgent, signIn } from "./helpers.js";
-import { repoKeyOf, specAddress } from "../src/mirror.js";
-import { DESK_ARCHIVED_TEXT, effectiveTurn } from "../src/workflows/types.js";
+import { repoKeyOf, specAddress } from "../src/store/address.js";
+import { DESK_ARCHIVED_TEXT, effectiveTurn } from "../src/rules/types.js";
 
 let env: TestWorkflowEnvironment;
 before(async () => {
@@ -248,13 +248,6 @@ test("with no turn from the app, the offline answers derive the turn from the st
     assert.deepEqual([bySlug.waiting.turn, bySlug.waiting.needsYou], ["yours", true]);
     assert.deepEqual([bySlug.stuck.turn, bySlug.stuck.needsYou], ["blocked", true]);
     assert.deepEqual([bySlug.busy.turn, bySlug.busy.needsYou], ["working", false]);
-    // The NeedsYou search attribute agrees.
-    const needing = await eventually(async () => {
-      const found: string[] = [];
-      for await (const wf of h.clients.data.workflow.list({ query: `RelayDeployId = '${h.deployId}' AND NeedsYou = true` })) found.push(wf.workflowId);
-      return found.length === 2 ? found : null;
-    });
-    assert.equal(needing.length, 2);
 
     const read = await callTool(t.base, accessToken, "read_spec", { repo: REPO, slug: "waiting" });
     assert.match(read.content[0].text, /## Turn\n\nyours\. Needs the user: yes\./);
@@ -564,13 +557,6 @@ test("with no turn from the app, a paused spec needs no user in list_specs, read
     assert.deepEqual([bySlug.held.turn, bySlug.held.needsYou], ["paused", false]);
     assert.deepEqual([bySlug.stuck.turn, bySlug.stuck.needsYou], ["paused", false]);
     assert.deepEqual([bySlug.waiting.turn, bySlug.waiting.needsYou], ["yours", true]);
-    // Only the spec that is not paused needs the user in the search attribute.
-    const needing = await eventually(async () => {
-      const found: string[] = [];
-      for await (const wf of h.clients.data.workflow.list({ query: `RelayDeployId = '${h.deployId}' AND NeedsYou = true` })) found.push(wf.workflowId);
-      return found.length === 1 ? found : null;
-    });
-    assert.ok(needing[0].endsWith("-waiting"));
 
     const read = await callTool(t.base, accessToken, "read_spec", { repo: REPO, slug: "held" });
     assert.match(read.content[0].text, /## Turn\n\npaused\. Needs the user: no\./);

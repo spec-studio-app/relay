@@ -2,24 +2,19 @@
 // workflows/configRules.ts. Each change is a read, apply, write with the read
 // version, so `relay pair-code` (another process) and the relay never undo
 // each other's writes.
-import * as rules from "../../workflows/configRules.js";
-import type { TokenPair } from "../../workflows/configRules.js";
-import { initialRelayConfigState, type RelayConfigState, type StoredClient, type StoredToken } from "../../workflows/types.js";
-import { ConfigMissingError } from "../json/jsonConfigStore.js";
+import * as rules from "../../rules/configRules.js";
+import type { TokenPair } from "../../rules/configRules.js";
+import { initialRelayConfigState, type RelayConfigState, type StoredClient, type StoredToken } from "../../rules/types.js";
 import type { RelayConfigStore } from "../types.js";
 import { OTHER_DEPLOY_TEXT, type Docs } from "./docs.js";
 import { StoreRefusedError } from "../errors.js";
 
-export const CONFIG_COLLECTION = "relay";
-export const CONFIG_KEY = "config";
+export { CONFIG_COLLECTION, CONFIG_KEY } from "./layout.js";
+import { CONFIG_COLLECTION, CONFIG_KEY, configAttributes, type ConfigDoc } from "./layout.js";
 
-interface ConfigDoc {
-  version: 1;
-  state: RelayConfigState;
-}
 
 /** A change before the relay made its config: the relay never started on this storage. */
-export class PluginConfigMissingError extends ConfigMissingError {
+export class PluginConfigMissingError extends Error {
   constructor() {
     super();
     this.message = "The plugin has no relay config. Start the relay with the same plugin settings first, then try again.";
@@ -50,7 +45,7 @@ export class PluginConfigStore implements RelayConfigStore {
   /** Make the config when it does not exist. True when this call made it. */
   create(pairCode: { hash: string; expiresAt: number }): Promise<boolean> {
     const doc: ConfigDoc = { version: 1, state: initialRelayConfigState(this.o.deployId, pairCode) };
-    return this.docs.create(CONFIG_COLLECTION, CONFIG_KEY, doc, { deployId: this.o.deployId });
+    return this.docs.create(CONFIG_COLLECTION, CONFIG_KEY, doc, configAttributes(this.o.deployId));
   }
 
   /** Read, apply the rule, and write when it changed something (with a sweep, as the workflow). */
@@ -62,7 +57,7 @@ export class PluginConfigStore implements RelayConfigStore {
       const out = fn(state);
       if (!out.changed) return { result: out.result };
       rules.sweep(state, this.now());
-      return { write: { value: { version: 1, state }, attributes: { deployId: this.o.deployId } }, result: out.result };
+      return { write: { value: { version: 1, state }, attributes: configAttributes(this.o.deployId) }, result: out.result };
     });
   }
 

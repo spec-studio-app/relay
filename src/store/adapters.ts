@@ -4,7 +4,7 @@ import type { OAuthClientInformationFull } from "@modelcontextprotocol/sdk/share
 import type { OAuthStore } from "../oauth.js";
 import type { AgentBackend } from "../backend.js";
 import type { Attachments } from "../attachments.js";
-import type { DeskAddress, DeskMessage, Message, SpecAddress, StoredClient } from "../workflows/types.js";
+import type { DeskAddress, DeskMessage, Message, SpecAddress, StoredClient } from "../rules/types.js";
 import type { DeskStore, RelayConfigStore, SpecStore, StoreIdentity } from "./types.js";
 import { repoKeyOf } from "./address.js";
 

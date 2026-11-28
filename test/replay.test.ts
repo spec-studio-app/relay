@@ -1,3 +1,7 @@
+// The old relay's workflows (src/handoff/) run once more, for the handoff to
+// plugin-temporal, so they must still replay the histories of a running old
+// relay, with the `handoff` update added.
+//
 // The workflow histories in test/fixtures were made by the relay 0.3 workflows
 // (before the rules moved to specRules.ts and configRules.ts). Their replay on
 // the current workflow code must give the same commands, so that the running
@@ -11,13 +15,13 @@ import { fileURLToPath } from "node:url";
 import type { TestWorkflowEnvironment } from "@temporalio/testing";
 import { Worker } from "@temporalio/worker";
 import { historyFromJSON, historyToJSON } from "@temporalio/common/lib/proto-utils";
-import { eventually, harness, startTestServer } from "./temporal.js";
-import { specAddress } from "../src/mirror.js";
+import { eventually, harness, startTestServer } from "./oldTemporal.js";
+import { specAddress } from "../src/store/address.js";
 import { parsePayloadKeys } from "../src/config.js";
 import { configCodec, dataCodec } from "../src/codec.js";
-import { WORKFLOWS_PATH } from "../src/worker.js";
-import { relayConfigWorkflowId, specWorkflowId } from "../src/workflows/types.js";
-import { pairCodeHash } from "../src/startup.js";
+import { WORKFLOWS_PATH } from "../src/handoff/worker.js";
+import { relayConfigWorkflowId, specWorkflowId } from "../src/rules/types.js";
+import { pairCodeHash } from "../src/pairing.js";
 
 const FIXTURES = fileURLToPath(new URL("../../test/fixtures/", import.meta.url));
 const RECORD = process.env.RECORD_HISTORIES === "1";

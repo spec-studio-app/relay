@@ -15,8 +15,9 @@ import {
 } from "@temporalio/workflow";
 import type { Activities } from "../activities.js";
 import { checkBound, type Bound } from "./bound.js";
-import { CLOSING_TEXT, FINISHED_GRACE_MS, specWorkflowId, type Message, type SpecWorkflowState } from "./types.js";
+import { CLOSING_TEXT, FINISHED_GRACE_MS, specWorkflowId, type Message, type SpecWorkflowState } from "../rules/types.js";
 import { SA } from "./searchAttributes.js";
+import { continueIntoPlugin, handoffUpdate, specDocuments } from "./handoff.js";
 import {
   MAX_WAIT_MS,
   applyAck,
@@ -38,7 +39,7 @@ import {
   type StateInput,
   type SyncInput,
   type SyncResult,
-} from "./specRules.js";
+} from "../rules/specRules.js";
 
 export {
   lastSyncLine,
@@ -52,7 +53,7 @@ export {
   type SyncInput,
   type SyncLine,
   type SyncResult,
-} from "./specRules.js";
+} from "../rules/specRules.js";
 
 export const syncUpdate = defineUpdate<SyncResult, [SyncInput, Bound]>("sync");
 export const sendUpdate = defineUpdate<{ seq: number; message: Message }, [SendInput, Bound]>("send");
@@ -153,21 +154,36 @@ export async function specWorkflow(input: SpecWorkflowState): Promise<void> {
     return counted(collectRead(s, after));
   }, { validator: (_: ReadInput, b: Bound) => open(b) });
 
+  // The handoff to plugin-temporal (handoff.ts). An update that a relay from
+  // before the handoff never sends, so old histories replay the same.
+  let handoff = false;
+  setHandler(handoffUpdate, () => {
+    handoff = true;
+  }, { validator: (b: Bound) => open(b) });
+
   publish();
 
   const done = () => isDone(s);
   const tooLong = () => updates >= s.updateLimit || workflowInfo().continueAsNewSuggested;
 
   for (;;) {
-    await condition(() => done() || tooLong());
+    await condition(() => done() || tooLong() || handoff);
+    if (handoff) {
+      closing = true;
+      await condition(allHandlersFinished);
+      await continueIntoPlugin(workflowInfo().workflowId, specDocuments(s));
+    }
     if (!tooLong()) {
       // A finished spec with empty inboxes: wait the grace period. Any update
-      // in it (a read, a late line, a message) starts it again.
+      // in it (a read, a late line, a message) starts it again. A handoff ends
+      // the wait at once: the spec moves to plugin-temporal with its grace
+      // period. In a history with no handoff, `handoff` stays false, so the
+      // old histories replay the same.
       const seen = activity;
-      const interrupted = await condition(() => activity !== seen || !done() || tooLong(), s.graceMs ?? FINISHED_GRACE_MS);
+      const interrupted = await condition(() => activity !== seen || !done() || tooLong() || handoff, s.graceMs ?? FINISHED_GRACE_MS);
       if (interrupted) continue;
       await condition(allHandlersFinished);
-      if (activity !== seen || !done()) continue;
+      if (activity !== seen || !done() || handoff) continue;
       // From here the validators refuse every update, so nothing that the
       // relay accepted can be lost when the workflow ends.
       closing = true;
@@ -175,6 +191,11 @@ export async function specWorkflow(input: SpecWorkflowState): Promise<void> {
       return;
     }
     await condition(allHandlersFinished);
+    // A handoff that came while the run waited for its handlers: continue into the plugin, not the old type.
+    if (handoff) {
+      closing = true;
+      await continueIntoPlugin(workflowInfo().workflowId, specDocuments(s));
+    }
     await continueAsNew<typeof specWorkflow>(s);
   }
 }

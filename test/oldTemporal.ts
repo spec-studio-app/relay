@@ -1,4 +1,5 @@
-// A Temporal dev server (TestWorkflowEnvironment.createLocal) with the relay's
+// Test-only: the old relay's Temporal store on a Temporal dev server, for the
+// handoff tests (src/handoff/). A Temporal dev server (TestWorkflowEnvironment.createLocal) with the relay's
 // search attributes, clients and workers. It uses the `temporal` CLI when one
 // is installed (TEMPORAL_CLI, or /opt/homebrew/bin/temporal); else the SDK
 // downloads the dev server once.
@@ -6,22 +7,22 @@ import { existsSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { TestWorkflowEnvironment } from "@temporalio/testing";
 import { loadConfig, parsePayloadKeys, type Config, type PayloadKeys } from "../src/config.js";
-import { makeClients, type TemporalClients } from "../src/temporal/connection.js";
-import { createWorkers, type RelayWorkers } from "../src/worker.js";
+import { makeClients, type TemporalClients } from "../src/handoff/connection.js";
+import { createWorkers, type RelayWorkers } from "../src/handoff/worker.js";
 import { createActivities } from "../src/activities.js";
-import { REQUIRED_SEARCH_ATTRIBUTES, temporalAdmin } from "../src/startup.js";
+import { REQUIRED_SEARCH_ATTRIBUTES, temporalAdmin } from "./old/startup.js";
 import { MemoryBucket } from "../src/bucket.js";
-import { Mirror } from "../src/mirror.js";
-import { DeskMirror } from "../src/deskMirror.js";
+import { Mirror } from "./old/mirror.js";
+import { DeskMirror } from "./old/deskMirror.js";
 import type { LogEntry } from "../src/log.js";
-import { ConfigStore } from "../src/configStore.js";
+import { ConfigStore } from "./old/configStore.js";
 import { storeAgentBackend, storeOAuthStore } from "../src/store/adapters.js";
-import { relayConfigWorkflow, setPairCodeUpdate } from "../src/workflows/relayConfig.js";
+import { relayConfigWorkflow, setPairCodeUpdate } from "../src/handoff/relayConfig.js";
 import { WorkflowExecutionAlreadyStartedError } from "@temporalio/client";
-import { initialRelayConfigState, relayConfigWorkflowId } from "../src/workflows/types.js";
-import { configTaskQueue } from "../src/temporal/connection.js";
-import { boundFor } from "../src/workflows/bound.js";
-import { makePairCode, pairCodeHash } from "../src/startup.js";
+import { initialRelayConfigState, relayConfigWorkflowId } from "../src/rules/types.js";
+import { configTaskQueue } from "../src/handoff/connection.js";
+import { boundFor } from "../src/handoff/bound.js";
+import { makePairCode, pairCodeHash } from "./old/startup.js";
 import { OfflineTools, lastSyncAt } from "../src/offline.js";
 import { MessageTools } from "../src/messages.js";
 import { Attachments } from "../src/attachments.js";
@@ -51,11 +52,11 @@ function cliPath(): string | undefined {
   return candidates.find((p): p is string => !!p && existsSync(p));
 }
 
-export async function startTestServer(): Promise<TestWorkflowEnvironment> {
+export async function startTestServer(port?: number): Promise<TestWorkflowEnvironment> {
   const path = cliPath();
-  const env = await TestWorkflowEnvironment.createLocal(
-    path ? { server: { executable: { type: "existing-path", path } } } : {},
-  );
+  const env = await TestWorkflowEnvironment.createLocal({
+    server: { ...(path ? { executable: { type: "existing-path" as const, path } } : {}), ...(port ? { port } : {}) },
+  });
   await temporalAdmin(env.connection).addSearchAttributes("default", REQUIRED_SEARCH_ATTRIBUTES);
   return env;
 }

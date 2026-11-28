@@ -1,3 +1,4 @@
+// Test-only: the relay 0.6 code of the old Temporal store (commit a33c78c), to make an old relay's state for the handoff tests.
 // The Temporal spec store: one workflow per spec, with updates for the sync
 // lines, the messages and the reads.
 import { randomUUID } from "node:crypto";
@@ -23,8 +24,8 @@ import {
   type StateInput,
   type SyncInput,
   type SyncResult,
-} from "./workflows/spec.js";
-import { boundFor } from "./workflows/bound.js";
+} from "../../src/handoff/spec.js";
+import { boundFor } from "../../src/handoff/bound.js";
 import {
   CLOSING_TEXT,
   DEFAULT_UPDATE_LIMIT,
@@ -37,14 +38,14 @@ import {
   type SpecAddress,
   type SpecMemo,
   type SpecWorkflowState,
-} from "./workflows/types.js";
-import { SA as SAKeys, SPEC_WORKFLOW_TYPE } from "./workflows/searchAttributes.js";
-import { SpecClosingError, SpecDroppedError, SpecNotFoundError, TimeoutError } from "./store/errors.js";
-import type { ListFilter, ListedSpec, SpecStore } from "./store/types.js";
+} from "../../src/rules/types.js";
+import { SA as SAKeys, SPEC_WORKFLOW_TYPE } from "../../src/handoff/searchAttributes.js";
+import { SpecClosingError, SpecDroppedError, SpecNotFoundError, TimeoutError } from "../../src/store/errors.js";
+import type { ListFilter, ListedSpec, SpecStore } from "../../src/store/types.js";
 
-export { repoKeyOf, specAddress } from "./store/address.js";
-export { SpecClosingError, SpecDroppedError, SpecNotFoundError, TimeoutError } from "./store/errors.js";
-export type { ListedSpec } from "./store/types.js";
+export { repoKeyOf, specAddress } from "../../src/store/address.js";
+export { SpecClosingError, SpecDroppedError, SpecNotFoundError, TimeoutError } from "../../src/store/errors.js";
+export type { ListedSpec } from "../../src/store/types.js";
 
 /** An update that gets no answer in this time fails (for example, when no worker runs). */
 export const UPDATE_TIMEOUT_MS = 30_000;

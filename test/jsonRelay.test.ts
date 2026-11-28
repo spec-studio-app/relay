@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openJsonStore } from "../src/store/json/index.js";
+import { openBundledJson } from "./storeHarness.js";
 import { storeAgentBackend, storeOAuthStore } from "../src/store/adapters.js";
 import { OfflineTools } from "../src/offline.js";
 import { MessageTools } from "../src/messages.js";
@@ -18,12 +18,12 @@ import { callTool, connectAgent, signIn, startRelay } from "./helpers.js";
 const REPO = "/Users/me/code/app";
 const root = fileURLToPath(new URL("../../", import.meta.url));
 
-test("R1.S1: a relay on the JSON store pairs, syncs, reads offline and carries messages with no Temporal", async () => {
+test("relay-plugins-only R2.S1: a relay on the bundled plugin-json pairs, syncs, reads offline and carries messages with no Temporal", async () => {
   const dir = mkdtempSync(join(tmpdir(), "relay-json-"));
   const bucket = new MemoryBucket();
-  const store = openJsonStore({ dataDir: dir, deployId: "default", publicUrl: "https://relay.example.com" }, { bucket, log: () => {} });
+  const store = await openBundledJson(dir, { bucket });
   const printed: string[] = [];
-  const { pairCode } = await store.start({ log: () => {}, print: (t) => printed.push(t) });
+  const { pairCode } = await store.start({ log: () => {}, print: (text: string) => printed.push(text) });
   assert.ok(pairCode);
   const attachments = new Attachments({ bucket, deployId: "default", maxBytes: 1024 * 1024 });
   const t = await startRelay({
@@ -137,8 +137,8 @@ function temporalLoads(entries: string[]): string[] {
   return found;
 }
 
-test("R1: a relay on the JSON store, and its relay command, load no Temporal module", () => {
-  assert.deepEqual(temporalLoads(["cli.ts", "serve.ts", "store/index.ts", "store/json/index.ts"]), []);
+test("R1: a relay on plugin-json, and its relay command, load no Temporal module at start", () => {
+  assert.deepEqual(temporalLoads(["cli.ts", "serve.ts", "store/index.ts", "store/plugin/index.ts"]), []);
   // The check finds a load when there is one.
-  assert.ok(temporalLoads(["store/temporal.ts"]).length > 0);
+  assert.ok(temporalLoads(["handoff/worker.ts"]).length > 0);
 });

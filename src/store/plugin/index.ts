@@ -2,7 +2,7 @@
 // spec-studio-app/plugin-sdk). The relay starts the plugin as a child process
 // (RELAY_PLUGIN) or calls a sidecar over HTTP (RELAY_PLUGIN_URL). The relay
 // keeps every rule; the plugin only stores.
-import type { Config, PluginSettings } from "../../config.js";
+import type { Config, PayloadKey, PluginSettings } from "../../config.js";
 import type { Bucket } from "../../bucket.js";
 import type { Logger } from "../../log.js";
 import { createActivities } from "../../activities.js";
@@ -13,6 +13,7 @@ import { PROTOCOL_VERSIONS, PluginClient } from "../../vendor/plugin-sdk/index.j
 import { StoreRefusedError, StoreUnavailableError } from "../errors.js";
 import type { RelayStore, StoreIdentity } from "../types.js";
 import { Docs } from "./docs.js";
+import { repairImported } from "./repair.js";
 import { PluginConfigStore } from "./pluginConfigStore.js";
 import { PluginDeskStore } from "./pluginDeskStore.js";
 import { PluginSpecStore } from "./pluginSpecStore.js";
@@ -28,6 +29,15 @@ export interface PluginStoreOptions {
   graceMs?: number;
   /** The restart backoff of a stdio plugin (tests set less). */
   restart?: { minMs?: number; maxMs?: number };
+  /** The data keys for the codec endpoints (RELAY_STORE=temporal: plugin-temporal uses the same codec). */
+  codecDataKeys?: PayloadKey[];
+  /**
+   * False for the `relay` commands: only the running relay moves the old
+   * Temporal store's workflows to the bundled plugin-temporal (src/handoff/).
+   */
+  handoff?: boolean;
+  /** Tests: called after each old workflow moved. */
+  afterMove?: (w: { workflowId: string; kind: string }) => void | Promise<void>;
 }
 
 export interface PluginRelayStore extends RelayStore {
@@ -57,17 +67,21 @@ function pluginLog(log: Logger): (entry: { event: string; [key: string]: unknown
 }
 
 /** The environment of a stdio plugin: only what a program needs to run, no relay secret. */
-function childEnv(): NodeJS.ProcessEnv {
+function childEnv(plugin: PluginSettings): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const name of ["PATH", "HOME", "TMPDIR", "TZ", "LANG", "LC_ALL"]) {
     if (process.env[name] !== undefined) env[name] = process.env[name];
   }
-  return env;
+  // A bundled plugin's own variables (plugin-json reads DEPLOY_ID for its import of the old JSON files).
+  return { ...env, ...(plugin.env ?? {}) };
 }
 
 /** The text with each secret value replaced: a plugin's message could hold one. */
 function redact(text: string, plugin: PluginSettings): string {
-  const secrets = [...Object.values(plugin.settings), plugin.transport === "http" ? plugin.token : undefined];
+  const secretValues = plugin.secretSettings
+    ? plugin.secretSettings.map((name) => plugin.settings[name])
+    : Object.values(plugin.settings);
+  const secrets = [...secretValues, plugin.transport === "http" ? plugin.token : undefined];
   let out = text;
   for (const secret of secrets) if (secret && secret.length >= 4) out = out.split(secret).join("[secret]");
   return out;
@@ -76,14 +90,19 @@ function redact(text: string, plugin: PluginSettings): string {
 /** The owner's message when the relay cannot start or reach the plugin. */
 export function pluginStartText(plugin: PluginSettings, error: unknown): string {
   const reason = redact(error instanceof Error ? error.message : String(error), plugin);
-  const where =
-    plugin.transport === "stdio"
+  const where = plugin.bundled
+    ? `the bundled plugin-${plugin.bundled} (RELAY_STORE=${plugin.bundled})`
+    : plugin.transport === "stdio"
       ? `the plugin from RELAY_PLUGIN (${plugin.command})`
       : "the plugin at RELAY_PLUGIN_URL";
   const check =
-    plugin.transport === "stdio"
-      ? "Check the command and its arguments in RELAY_PLUGIN, and the RELAY_PLUGIN_ settings."
-      : "Check RELAY_PLUGIN_URL, RELAY_PLUGIN_TOKEN and the RELAY_PLUGIN_ settings, and that the plugin runs.";
+    plugin.bundled === "json"
+      ? "Check RELAY_DATA_DIR: the relay's user (uid 1000) must be able to write to it."
+      : plugin.bundled === "temporal"
+        ? "Check TEMPORAL_ADDRESS, TEMPORAL_NAMESPACE, the Temporal auth settings, PAYLOAD_KEYS and the bucket settings."
+        : plugin.transport === "stdio"
+          ? "Check the command and its arguments in RELAY_PLUGIN, and the RELAY_PLUGIN_ settings."
+          : "Check RELAY_PLUGIN_URL, RELAY_PLUGIN_TOKEN and the RELAY_PLUGIN_ settings, and that the plugin runs.";
   return `The relay cannot use ${where}: ${reason} The relay speaks protocol version ${PROTOCOL_VERSIONS.join(", ")}. ${check}`;
 }
 
@@ -95,7 +114,7 @@ export async function connectPlugin(plugin: PluginSettings, o: Pick<PluginStoreO
       return await PluginClient.startStdio({
         command: plugin.command,
         args: plugin.args,
-        env: childEnv(),
+        env: childEnv(plugin),
         host,
         settings: plugin.settings,
         log: pluginLog(o.log),
@@ -109,12 +128,29 @@ export async function connectPlugin(plugin: PluginSettings, o: Pick<PluginStoreO
 }
 
 export async function openPluginStore(
-  config: Pick<Config, "deployId" | "publicUrl" | "plugin">,
+  config: Pick<Config, "deployId" | "publicUrl" | "plugin"> & Partial<Pick<Config, "temporal" | "payloadKeys">>,
   o: PluginStoreOptions,
 ): Promise<PluginRelayStore> {
   const plugin = config.plugin;
-  if (!plugin) throw new StartupError("The plugin store needs RELAY_PLUGIN or RELAY_PLUGIN_URL.");
+  // The bundled plugin-temporal takes over the old Temporal store: first the
+  // open workflows move, with the old worker, before the plugin starts its own.
+  const handoff =
+    plugin.bundled === "temporal" && o.handoff !== false && config.temporal && config.payloadKeys
+      ? { temporal: config.temporal, keys: config.payloadKeys, deployId: config.deployId, bucket: o.bucket, log: o.log, ...(o.afterMove ? { afterMove: o.afterMove } : {}) }
+      : null;
+  let closedDuringMove: Array<{ workflowId: string; runId: string }> = [];
+  if (handoff) {
+    const { moveOpenWorkflows } = await import("../../handoff/run.js");
+    closedDuringMove = (await moveOpenWorkflows(handoff))?.closedIds ?? [];
+  }
   const client = await connectPlugin(plugin, o);
+  o.log({
+    event: "plugin_started",
+    plugin: client.info.plugin.name,
+    version: client.info.plugin.version,
+    from: plugin.from,
+    ...(plugin.bundled ? { bundled: `plugin-${plugin.bundled}` } : {}),
+  });
   const docs = new Docs(client);
   const activities = createActivities({ bucket: o.bucket, log: o.log });
   const specs = new PluginSpecStore(docs, {
@@ -129,6 +165,7 @@ export async function openPluginStore(
   return {
     kind: "plugin",
     client,
+    ...(o.codecDataKeys ? { codecDataKeys: o.codecDataKeys } : {}),
     plugin,
     specs,
     desks,
@@ -145,6 +182,13 @@ export async function openPluginStore(
       try {
         // Another deploy's data stops the start before anything is written.
         await configStore.read();
+        // The documents of plugin-json's import of the old JSON store get the relay's attributes.
+        await repairImported(docs, config.deployId, o.log);
+        // The closed specs of the old Temporal store, one time.
+        if (handoff) {
+          const { writeClosedSpecs } = await import("../../handoff/run.js");
+          await writeClosedSpecs({ ...handoff, docs, closedDuringMove });
+        }
         // The timers first: a failure there stops the start before a new
         // config makes a pairing code that would never be printed.
         await specs.startTimers();
