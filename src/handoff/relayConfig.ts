@@ -14,6 +14,7 @@ import {
 import { checkBound, type Bound } from "./bound.js";
 import { relayConfigWorkflowId, type RelayConfigState, type StoredClient, type StoredToken } from "../rules/types.js";
 import * as rules from "../rules/configRules.js";
+import { configDocuments, continueIntoPlugin, handoffUpdate } from "./handoff.js";
 import type { TokenPair } from "../rules/configRules.js";
 
 export { NOT_PAIRED, type TokenPair } from "../rules/configRules.js";
@@ -42,8 +43,8 @@ export const pairedQuery = defineQuery<number>("paired");
 /** True when the hash is the live pairing code. It does not use the code. */
 export const pairCodeQuery = defineQuery<boolean, [string]>("pairCodeValid");
 
-/** Every update of the relay-config workflow is bound to it (see bound.ts). */
-const bound = { validator: (_: unknown, b: Bound) => checkBound(b) };
+/** The whole state (the handoff fixtures of plugin-temporal compare it). */
+export const configStateQuery = defineQuery<RelayConfigState>("state");
 
 export async function relayConfigWorkflow(input: RelayConfigState): Promise<void> {
   const s = input;
@@ -51,6 +52,14 @@ export async function relayConfigWorkflow(input: RelayConfigState): Promise<void
   // A start input copied from another deploy's workflow: end at once.
   if (workflowInfo().workflowId !== relayConfigWorkflowId(s.deployId)) return;
 
+  /** True while the config moves to plugin-temporal (handoff.ts): every validator refuses. */
+  let closing = false;
+  /** Every update of the relay-config workflow is bound to it (see bound.ts). */
+  const open = (b: Bound) => {
+    checkBound(b);
+    if (closing) throw new Error("The relay config is moving to plugin-temporal.");
+  };
+  const bound = { validator: (_: unknown, b: Bound) => open(b) };
   const sweep = () => rules.sweep(s, Date.now());
   const changed = () => {
     updates++;
@@ -75,7 +84,7 @@ export async function relayConfigWorkflow(input: RelayConfigState): Promise<void
   // The validator refuses an unpair that removes nothing, so it adds no event to the history.
   setHandler(unpairUpdate, ({ secretHash }) => counted(rules.unpair(s, secretHash)), {
     validator: ({ secretHash }, b) => {
-      checkBound(b);
+      open(b);
       if (!rules.isPaired(s, secretHash)) throw new Error(rules.NOT_PAIRED);
     },
   });
@@ -88,8 +97,17 @@ export async function relayConfigWorkflow(input: RelayConfigState): Promise<void
   setHandler(setReposUpdate, (repos) => counted(rules.setRepos(s, repos)), bound);
   setHandler(setArchivedReposUpdate, (archived) => counted(rules.setArchivedRepos(s, archived)), bound);
 
-  await condition(() => updates >= s.updateLimit || workflowInfo().continueAsNewSuggested);
+  // The handoff to plugin-temporal (handoff.ts).
+  let handoff = false;
+  setHandler(configStateQuery, () => s);
+  setHandler(handoffUpdate, () => {
+    handoff = true;
+  }, { validator: (b: Bound) => open(b) });
+
+  await condition(() => updates >= s.updateLimit || workflowInfo().continueAsNewSuggested || handoff);
+  if (handoff) closing = true;
   await condition(allHandlersFinished);
   sweep();
+  if (handoff) await continueIntoPlugin(workflowInfo().workflowId, configDocuments(s));
   await continueAsNew<typeof relayConfigWorkflow>(s);
 }

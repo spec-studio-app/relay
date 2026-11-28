@@ -17,6 +17,7 @@ import type { Activities } from "../activities.js";
 import { checkBound, type Bound } from "./bound.js";
 import { CLOSING_TEXT, FINISHED_GRACE_MS, specWorkflowId, type Message, type SpecWorkflowState } from "../rules/types.js";
 import { SA } from "./searchAttributes.js";
+import { continueIntoPlugin, handoffUpdate, specDocuments } from "./handoff.js";
 import {
   MAX_WAIT_MS,
   applyAck,
@@ -153,13 +154,25 @@ export async function specWorkflow(input: SpecWorkflowState): Promise<void> {
     return counted(collectRead(s, after));
   }, { validator: (_: ReadInput, b: Bound) => open(b) });
 
+  // The handoff to plugin-temporal (handoff.ts). An update that a relay from
+  // before the handoff never sends, so old histories replay the same.
+  let handoff = false;
+  setHandler(handoffUpdate, () => {
+    handoff = true;
+  }, { validator: (b: Bound) => open(b) });
+
   publish();
 
   const done = () => isDone(s);
   const tooLong = () => updates >= s.updateLimit || workflowInfo().continueAsNewSuggested;
 
   for (;;) {
-    await condition(() => done() || tooLong());
+    await condition(() => done() || tooLong() || handoff);
+    if (handoff) {
+      closing = true;
+      await condition(allHandlersFinished);
+      await continueIntoPlugin(workflowInfo().workflowId, specDocuments(s));
+    }
     if (!tooLong()) {
       // A finished spec with empty inboxes: wait the grace period. Any update
       // in it (a read, a late line, a message) starts it again.

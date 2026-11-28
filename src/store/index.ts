@@ -22,5 +22,5 @@ export function storeReasonText(config: Pick<Config, "store" | "storeReason" | "
  */
 export async function openStore(config: Config, deps: { bucket: Bucket | null; log: Logger; handoff?: boolean }): Promise<RelayStore> {
   const { openPluginStore } = await import("./plugin/index.js");
-  return openPluginStore(config, { bucket: deps.bucket, log: deps.log, codecDataKeys: config.payloadKeys?.data });
+  return openPluginStore(config, { bucket: deps.bucket, log: deps.log, codecDataKeys: config.payloadKeys?.data, handoff: deps.handoff });
 }

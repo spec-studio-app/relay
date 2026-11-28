@@ -18,6 +18,7 @@ import {
 import { checkBound, type Bound } from "./bound.js";
 import { deskWorkflowId, type DeskMessage, type DeskState } from "../rules/types.js";
 import { SA } from "./searchAttributes.js";
+import { continueIntoPlugin, deskDocuments, handoffUpdate } from "./handoff.js";
 import { MAX_WAIT_MS, hasNewer, readCursor, type AckInput, type ReadInput, type RuleEnv, type SendInput } from "../rules/inboxRules.js";
 import {
   DESK_REFUSED_TYPE,
@@ -63,6 +64,12 @@ export async function deskWorkflow(input: DeskState): Promise<void> {
     updates++;
     publish();
   };
+  /** True while the desk moves to plugin-temporal (handoff.ts): every validator refuses. */
+  let closing = false;
+  const open = (b: Bound) => {
+    checkBound(b);
+    if (closing) throw new Error("The desk is moving to plugin-temporal.");
+  };
   const counted = <T>(out: { result: T; changed: boolean }): T => {
     if (out.changed) changed();
     return out.result;
@@ -71,7 +78,7 @@ export async function deskWorkflow(input: DeskState): Promise<void> {
   setHandler(deskStateQuery, () => s);
 
   setHandler(deskReportUpdate, (report) => counted(applyReport(s, report)), {
-    validator: (_: DeskReportInput, b: Bound) => checkBound(b),
+    validator: (_: DeskReportInput, b: Bound) => open(b),
   });
 
   setHandler(
@@ -83,17 +90,17 @@ export async function deskWorkflow(input: DeskState): Promise<void> {
     },
     {
       validator: (_: SendInput, b: Bound) => {
-        checkBound(b);
+        open(b);
         const refusal = deskRefusal(s);
         if (refusal) throw ApplicationFailure.nonRetryable(refusal, DESK_REFUSED_TYPE);
       },
     },
   );
 
-  setHandler(deskAckUpdate, (ack) => counted(applyDeskAck(s, ack, env)), { validator: (_: AckInput, b: Bound) => checkBound(b) });
+  setHandler(deskAckUpdate, (ack) => counted(applyDeskAck(s, ack, env)), { validator: (_: AckInput, b: Bound) => open(b) });
 
   setHandler(deskSyncUpdate, (sync) => counted(applyDeskSync(s, sync, env)), {
-    validator: (_: DeskSyncInput, b: Bound) => checkBound(b),
+    validator: (_: DeskSyncInput, b: Bound) => open(b),
   });
 
   setHandler(
@@ -105,12 +112,20 @@ export async function deskWorkflow(input: DeskState): Promise<void> {
       }
       return counted(collectDeskRead(s, after));
     },
-    { validator: (_: ReadInput, b: Bound) => checkBound(b) },
+    { validator: (_: ReadInput, b: Bound) => open(b) },
   );
+
+  // The handoff to plugin-temporal (handoff.ts).
+  let handoff = false;
+  setHandler(handoffUpdate, () => {
+    handoff = true;
+  }, { validator: (b: Bound) => open(b) });
 
   publish();
 
-  await condition(() => updates >= s.updateLimit || workflowInfo().continueAsNewSuggested);
+  await condition(() => updates >= s.updateLimit || workflowInfo().continueAsNewSuggested || handoff);
+  if (handoff) closing = true;
   await condition(allHandlersFinished);
+  if (handoff) await continueIntoPlugin(workflowInfo().workflowId, deskDocuments(s));
   await continueAsNew<typeof deskWorkflow>(s);
 }

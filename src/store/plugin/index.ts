@@ -31,6 +31,13 @@ export interface PluginStoreOptions {
   restart?: { minMs?: number; maxMs?: number };
   /** The data keys for the codec endpoints (RELAY_STORE=temporal: plugin-temporal uses the same codec). */
   codecDataKeys?: PayloadKey[];
+  /**
+   * False for the `relay` commands: only the running relay moves the old
+   * Temporal store's workflows to the bundled plugin-temporal (src/handoff/).
+   */
+  handoff?: boolean;
+  /** Tests: called after each old workflow moved. */
+  afterMove?: (w: { workflowId: string; kind: string }) => void | Promise<void>;
 }
 
 export interface PluginRelayStore extends RelayStore {
@@ -121,11 +128,20 @@ export async function connectPlugin(plugin: PluginSettings, o: Pick<PluginStoreO
 }
 
 export async function openPluginStore(
-  config: Pick<Config, "deployId" | "publicUrl" | "plugin">,
+  config: Pick<Config, "deployId" | "publicUrl" | "plugin"> & Partial<Pick<Config, "temporal" | "payloadKeys">>,
   o: PluginStoreOptions,
 ): Promise<PluginRelayStore> {
   const plugin = config.plugin;
-  if (!plugin) throw new StartupError("The plugin store needs RELAY_PLUGIN or RELAY_PLUGIN_URL.");
+  // The bundled plugin-temporal takes over the old Temporal store: first the
+  // open workflows move, with the old worker, before the plugin starts its own.
+  const handoff =
+    plugin.bundled === "temporal" && o.handoff !== false && config.temporal && config.payloadKeys
+      ? { temporal: config.temporal, keys: config.payloadKeys, deployId: config.deployId, bucket: o.bucket, log: o.log, ...(o.afterMove ? { afterMove: o.afterMove } : {}) }
+      : null;
+  if (handoff) {
+    const { moveOpenWorkflows } = await import("../../handoff/run.js");
+    await moveOpenWorkflows(handoff);
+  }
   const client = await connectPlugin(plugin, o);
   o.log({
     event: "plugin_started",
@@ -167,6 +183,11 @@ export async function openPluginStore(
         await configStore.read();
         // The documents of plugin-json's import of the old JSON store get the relay's attributes.
         await repairImported(docs, config.deployId, o.log);
+        // The closed specs of the old Temporal store, one time.
+        if (handoff) {
+          const { writeClosedSpecs } = await import("../../handoff/run.js");
+          await writeClosedSpecs({ ...handoff, docs });
+        }
         // The timers first: a failure there stops the start before a new
         // config makes a pairing code that would never be printed.
         await specs.startTimers();
