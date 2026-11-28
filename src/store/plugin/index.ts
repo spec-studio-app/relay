@@ -44,6 +44,8 @@ export interface PluginStoreOptions {
   retry?: { firstMs?: number; maxMs?: number };
   /** Called with the workflow IDs that did not move yet, after each move (src/store/gate.ts). */
   moving?: (workflowIds: string[]) => void;
+  /** Stops the first move's retries (serve's close, before the store exists). */
+  signal?: AbortSignal;
 }
 
 /** The first delay before a retry of the move, and the longest. */
@@ -181,20 +183,32 @@ export async function openPluginStore(
   /** The old workflows that did not move yet: the retry list. */
   let pending: Array<{ workflowId: string; kind: string }> = [];
   const stop = new AbortController();
+  o.signal?.addEventListener("abort", () => stop.abort());
   if (handoff) {
     // Until the relay-config workflow moved, the plugin does not start: the old
     // worker and the plugin then never poll one task queue at the same time.
     // HTTP serves meanwhile (src/store/gate.ts), and each call gets the "moving" error.
-    const { moveOpenWorkflows } = await import("../../handoff/run.js");
+    // A Temporal error (Temporal does not answer) also waits and tries again: an exit would
+    // bring back the restart loop. The log tells the reason at each try.
+    const { moveOpenWorkflows, errorChain } = await import("../../handoff/run.js");
     for (let attempt = 0; ; attempt++) {
-      const result = await moveOpenWorkflows(handoff);
-      closedDuringMove.push(...(result?.closedIds ?? []));
-      pending = result?.failed ?? [];
-      o.moving?.(pending.map((w) => w.workflowId));
-      if (!pending.some((w) => w.kind === "config")) break;
+      let tryAgain: boolean;
+      try {
+        const result = await moveOpenWorkflows(handoff);
+        closedDuringMove.push(...(result?.closedIds ?? []));
+        pending = result?.failed ?? [];
+        o.moving?.(pending.map((w) => w.workflowId));
+        tryAgain = pending.some((w) => w.kind === "config");
+      } catch (error) {
+        o.log({ event: "handoff_retry_failed", reason: errorChain(error) });
+        tryAgain = true;
+      }
+      if (!tryAgain) break;
+      if (stop.signal.aborted) throw new StartupError("The relay stopped during the move to plugin-temporal.");
       const delayMs = retryDelay(attempt, o.retry);
       o.log({ event: "handoff_retry_scheduled", workflows: pending.length, delayMs, configMoved: false });
       await pause(delayMs, stop.signal);
+      if (stop.signal.aborted) throw new StartupError("The relay stopped during the move to plugin-temporal.");
     }
   }
   const client = await connectPlugin(plugin, o);
@@ -224,16 +238,24 @@ export async function openPluginStore(
    */
   const retryMoves = async (docs: Docs) => {
     const { moveOpenWorkflows, writeClosedSpecs, errorChain } = await import("../../handoff/run.js");
-    for (let attempt = 0; handoff && pending.length > 0 && !closed; attempt++) {
+    /** Specs that closed during a retry, whose closed record is not written yet. */
+    let unwritten: Array<{ workflowId: string; runId: string }> = [];
+    for (let attempt = 0; handoff && (pending.length > 0 || unwritten.length > 0) && !closed; attempt++) {
       const delayMs = retryDelay(attempt, o.retry);
       o.log({ event: "handoff_retry_scheduled", workflows: pending.length, delayMs, configMoved: true });
       await pause(delayMs, stop.signal);
       if (closed) return;
       try {
-        const result = await moveOpenWorkflows(handoff);
-        pending = result?.failed ?? [];
-        o.moving?.(pending.map((w) => w.workflowId));
-        if (result?.closedIds.length) await writeClosedSpecs({ ...handoff, docs, closedDuringMove: result.closedIds });
+        if (pending.length > 0) {
+          const result = await moveOpenWorkflows(handoff);
+          pending = result?.failed ?? [];
+          o.moving?.(pending.map((w) => w.workflowId));
+          unwritten.push(...(result?.closedIds ?? []));
+        }
+        if (unwritten.length > 0) {
+          await writeClosedSpecs({ ...handoff, docs, closedDuringMove: unwritten });
+          unwritten = [];
+        }
       } catch (error) {
         o.log({ event: "handoff_retry_failed", reason: errorChain(error) });
       }

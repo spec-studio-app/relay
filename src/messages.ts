@@ -2,7 +2,7 @@
 // spec store and the desk store, with the Mac online or offline. A repo with a
 // slug means the spec; a repo with no slug means the repo's desk.
 import { repoKeyOf } from "./store/address.js";
-import { DeskNotFoundError, DeskRefusedError, SpecClosingError, SpecDroppedError, SpecNotFoundError, StoreRefusedError, StoreUnavailableError } from "./store/errors.js";
+import { DeskNotFoundError, DeskRefusedError, SpecClosingError, SpecDroppedError, SpecNotFoundError, StoreMovingError, StoreRefusedError, StoreUnavailableError } from "./store/errors.js";
 import type { DeskStore, SpecStore } from "./store/types.js";
 import type { ToolText } from "./offline.js";
 import type { Attachment, DeskAddress, DeskMessage, DeskState, Message, SpecAddress, StatusChange, Turn } from "./rules/types.js";
@@ -180,7 +180,11 @@ export class MessageTools {
     if (matches.length > 1) {
       throw new DeskRefusedError(`More than one repo has the name "${repo}". Give the repo path from list_repos.`);
     }
-    return matches.length === 1 ? desks.get({ repoKey: matches[0].repoKey }) : null;
+    if (matches.length === 1) return desks.get({ repoKey: matches[0].repoKey });
+    // A desk on the retry list of the move to plugin-temporal is not in the list yet (src/store/gate.ts).
+    const moving = (desks as { movingCount?: () => number }).movingCount?.() ?? 0;
+    if (moving > 0) throw new StoreMovingError(`the desks of ${moving} repo(s), maybe the desk of "${repo}",`);
+    return null;
   }
 
   /** The attachments of a message, from their object keys. A string is the tool's error. */

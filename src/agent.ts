@@ -91,6 +91,11 @@ import { DESK_ARCHIVED_TEXT, DESK_GONE_TEXT } from "./rules/types.js";
 import { repoKeyOf } from "./store/address.js";
 import { StoreUnavailableError } from "./store/errors.js";
 
+/** The text of a failed store call for a frame: the store's own text when it is down or moves. */
+function storeText(error: unknown, fallback: string): string {
+  return error instanceof StoreUnavailableError ? error.message : fallback;
+}
+
 export interface CallResult {
   ok: boolean;
   text: string;
@@ -831,9 +836,9 @@ export class AgentHub {
       try {
         await desks.sync(desk, lines);
         this.send(ws, { type: "desk-synced", desk: wireDesk(desk), line });
-      } catch {
+      } catch (error) {
         this.options.log({ event: "desk_sync_failed" });
-        this.send(ws, { type: "desk-synced", desk: wireDesk(desk), line, error: "The relay cannot apply the lines now." });
+        this.send(ws, { type: "desk-synced", desk: wireDesk(desk), line, error: storeText(error, "The relay cannot apply the lines now.") });
       }
     });
   }
@@ -969,9 +974,9 @@ export class AgentHub {
           ...(uploads ? { attachments: uploads } : {}),
         });
         this.send(ws, { type: "synced", spec: wireSpec(spec), linesInStore: true, line: result.line });
-      } catch {
+      } catch (error) {
         this.options.log({ event: "sync_failed" });
-        this.send(ws, { type: "synced", spec: wireSpec(spec), linesInStore: true, line: 0, error: "The relay cannot read the lines from the store now." });
+        this.send(ws, { type: "synced", spec: wireSpec(spec), linesInStore: true, line: 0, error: storeText(error, "The relay cannot read the lines from the store now.") });
       }
     });
   }
@@ -1009,9 +1014,9 @@ export class AgentHub {
           ...(hasState ? { state: isObject(m.state) ? (m.state as Record<string, unknown>) : null, turn: parseTurn(m.turn) } : {}),
         });
         this.send(ws, { type: "synced", spec: wireSpec(spec), line });
-      } catch {
+      } catch (error) {
         this.options.log({ event: "sync_failed" });
-        this.send(ws, { type: "synced", spec: wireSpec(spec), line, error: "The relay cannot apply the lines now." });
+        this.send(ws, { type: "synced", spec: wireSpec(spec), line, error: storeText(error, "The relay cannot apply the lines now.") });
       }
     });
   }
@@ -1092,9 +1097,9 @@ export class AgentHub {
         await backend.gone(spec);
         this.options.log({ event: "spec_gone" });
         this.send(ws, { type: "gone-ok", spec: wireSpec(spec) });
-      } catch {
+      } catch (error) {
         this.options.log({ event: "gone_failed" });
-        this.send(ws, { type: "gone-ok", spec: wireSpec(spec), error: "The relay cannot apply it now." });
+        this.send(ws, { type: "gone-ok", spec: wireSpec(spec), error: storeText(error, "The relay cannot apply it now.") });
       }
     });
   }

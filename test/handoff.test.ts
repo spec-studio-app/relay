@@ -79,7 +79,12 @@ async function oldRelay(h: Harness): Promise<void> {
 }
 
 /** The new relay's store, as serve opens it, on the same namespace, deploy ID, task queue and keys. */
-async function newStore(h: Harness, logs: LogEntry[], dataDir: string, extra: { afterMove?: (w: { workflowId: string }) => void } = {}): Promise<PluginRelayStore> {
+async function newStore(
+  h: Harness,
+  logs: LogEntry[],
+  dataDir: string,
+  extra: { afterMove?: (w: { workflowId: string }) => void; retry?: { firstMs?: number; maxMs?: number } } = {},
+): Promise<PluginRelayStore> {
   const config = loadConfig({
     PUBLIC_URL: "https://relay.example.com",
     OWNER_PASSWORD_HASH: BCRYPT_FOR_CONFIG,
@@ -198,7 +203,7 @@ test("relay-plugins-only R5.S1, R5.S2, R5.S3, R5.S5, R6.S2: the handoff moves th
   }
 });
 
-test("relay-plugins-only R5.S4: a handoff that stops in the middle continues at the next start", { skip }, async () => {
+test("relay-plugins-only R5.S4, relay-handoff-crashloop R1: a handoff that stops in the middle continues, in the same start", { skip }, async () => {
   const h = await harness(env!, { graceMs: 60_000, keysText: newKeysText() });
   const dataDir = mkdtempSync(join(tmpdir(), "relay-handoff-"));
   const logs: LogEntry[] = [];
@@ -208,32 +213,25 @@ test("relay-plugins-only R5.S4: a handoff that stops in the middle continues at 
       await h.mirror.sync(specAddress(REPO, slug), { lines: [{ line: 1, event: { kind: "status" } }], first: true, state: show(slug), turn: null });
     }
     await h.close();
-
-    // The first start stops after the first workflow moved.
-    let moved = 0;
-    await assert.rejects(
-      newStore(h, logs, dataDir, {
-        afterMove: () => {
-          moved++;
-          throw new Error("stop here");
-        },
-      }),
-      /stop here/,
-    );
-    assert.equal(moved, 1);
     const types = async () =>
       Promise.all(["one", "two", "three"].map((slug) => typeOf(h, specWorkflowId(h.deployId, specAddress(REPO, slug).repoKey, slug))));
-    // The relay-config workflow moves first (relay 0.8.1): the specs wait for the next start.
-    assert.equal(await typeOf(h, relayConfigWorkflowId(h.deployId), "config"), "SpecStudioEntity");
-    assert.equal((await types()).filter((x) => x === "SpecStudioEntity").length, 0);
 
-    // The next start moves the rest, and the start ends with all of them moved.
-    const store = await newStore(h, logs, dataDir);
+    // The move stops one time, after the first workflow (the relay-config workflow) moved.
+    // Since 0.8.1 the relay does not exit: it waits and tries again, and the next try moves the rest.
+    let stops = 1;
+    const store = await newStore(h, logs, dataDir, {
+      retry: { firstMs: 200, maxMs: 500 },
+      afterMove: () => {
+        if (stops-- > 0) throw new Error("stop here");
+      },
+    });
     try {
+      assert.ok(logs.some((e) => e.event === "handoff_retry_failed" && /stop here/.test(String(e.reason))));
       await store.start({ log: (e) => logs.push(e), print: () => {} });
+      assert.equal(await typeOf(h, relayConfigWorkflowId(h.deployId), "config"), "SpecStudioEntity");
       assert.deepEqual(await types(), ["SpecStudioEntity", "SpecStudioEntity", "SpecStudioEntity"]);
       const last = logs.filter((e) => e.event === "handoff_moved_all").at(-1)!;
-      assert.equal(Number(last.specs) + Number(last.configs), 3, "two specs and the config moved at the second start");
+      assert.equal(Number(last.specs), 3, "the three specs moved at the second try");
       for (const slug of ["one", "two", "three"]) assert.ok(await store.specs.state(specAddress(REPO, slug)));
     } finally {
       await store.close();
@@ -311,8 +309,9 @@ test("relay-plugins-only R5: a spec that closes by its own rule during the move 
       const moved = logs.some((e) => e.event === "handoff_moved" && e.workflowId === specWorkflowId(h.deployId, ending.repoKey, "ending"));
       assert.ok(closedDuring || moved, "the spec either closed by itself or moved");
       // Either way, the spec is in the list: as a closed spec, or as a moved spec in its grace period.
-      const listed = await store.specs.list({ all: true });
-      assert.ok(listed.some((x) => x.slug === "ending"), "the spec is listed after the move");
+      // A moved run can appear a moment later: the old worker can fail its first task, and Temporal
+      // tries it again after a short delay (relay 0.8.1 moves one workflow at a time; README).
+      await eventually(async () => (await store.specs.list({ all: true })).some((x) => x.slug === "ending"), 20_000);
     } finally {
       await store.close();
     }

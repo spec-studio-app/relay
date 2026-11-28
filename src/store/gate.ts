@@ -4,7 +4,7 @@
 // workflows (src/handoff/). Until the store is open, every call throws
 // StoreMovingError. After it opened, only a call for a spec or desk that did
 // not move yet (the retry list) throws it; the other calls go to the store.
-import { StoreMovingError } from "./errors.js";
+import { StoreMovingError, StoreUnavailableError } from "./errors.js";
 import { deskWorkflowId, specWorkflowId } from "../rules/types.js";
 import type { DeskStore, RelayConfigStore, RelayStore, SpecStore, StoreIdentity } from "./types.js";
 
@@ -15,7 +15,15 @@ export class StoreGate {
   readonly desks: DeskStore;
   readonly config: RelayConfigStore;
 
-  constructor(private readonly deployId: string) {
+  /**
+   * @param moves true when the store's opening moves the old Temporal store's workflows
+   *   (RELAY_STORE=temporal): the calls before it is open then get the "moving" text, else
+   *   the text of a store that is down.
+   */
+  constructor(
+    private readonly deployId: string,
+    private readonly moves = true,
+  ) {
     const spec = (ref: { repoKey: string; slug: string }) => {
       const store = this.need();
       if (this.moving.has(specWorkflowId(this.deployId, ref.repoKey, ref.slug))) {
@@ -52,7 +60,8 @@ export class StoreGate {
       sync: async (d, lines) => desk(d).sync(d, lines),
       read: async (d, after, waitMs, unreadOnly) => desk(d).read(d, after, waitMs, unreadOnly),
       list: async (filter) => this.need().desks.list(filter),
-    };
+      movingCount: () => [...this.moving].filter((id) => id.startsWith(`desk-${this.deployId}-`)).length,
+    } as DeskStore;
     this.config = {
       verifyAgent: async (hash) => config().verifyAgent(hash),
       paired: async () => config().paired(),
@@ -101,7 +110,12 @@ export class StoreGate {
   }
 
   private need(): RelayStore {
-    if (!this.store) throw new StoreMovingError();
+    if (!this.store) throw this.moves ? new StoreMovingError() : new StoreUnavailableError();
     return this.store;
+  }
+
+  /** How many specs and desks did not move yet. */
+  movingCount(): number {
+    return this.moving.size;
   }
 }

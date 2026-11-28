@@ -23,7 +23,7 @@ export function storeReasonText(config: Pick<Config, "store" | "storeReason" | "
  */
 export async function openStore(
   config: Config,
-  deps: { bucket: Bucket | null; log: Logger; handoff?: boolean } & Pick<PluginStoreOptions, "moving" | "retry" | "beforeMove" | "afterMove">,
+  deps: { bucket: Bucket | null; log: Logger; handoff?: boolean } & Pick<PluginStoreOptions, "moving" | "retry" | "beforeMove" | "afterMove" | "signal">,
 ): Promise<RelayStore> {
   const { openPluginStore } = await import("./plugin/index.js");
   const { bucket, log, handoff, ...rest } = deps;

@@ -64,3 +64,14 @@ test("relay-handoff-crashloop R4.S3: the retry delay starts at 30 s and doubles 
   );
   assert.equal(retryDelay(2, { firstMs: 100, maxMs: 300 }), 300);
 });
+
+test("relay-handoff-crashloop review: a store that does not move (plugin-json) answers the text of a store that is down while it opens", async () => {
+  const gate = new StoreGate("loomis", false);
+  await assert.rejects(gate.config.paired(), (e: Error) => e instanceof StoreUnavailableError && !(e instanceof StoreMovingError));
+});
+
+test("relay-handoff-crashloop review: the gate counts the desks on the retry list, for a desk by name", () => {
+  const gate = new StoreGate("loomis");
+  gate.setMoving([deskWorkflowId("loomis", "bbbbbbbbbbbb"), specWorkflowId("loomis", "aaaaaaaaaaaa", "late")]);
+  assert.equal((gate.desks as unknown as { movingCount(): number }).movingCount(), 1);
+});

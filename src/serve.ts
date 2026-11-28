@@ -48,7 +48,8 @@ export async function serve(
 ): Promise<ServingRelay> {
   const bucket = config.bucket ? new S3Bucket(config.bucket) : null;
   log({ event: "store_selected", store: config.store, reason: storeReasonText(config) });
-  const gate = new StoreGate(config.deployId);
+  const gate = new StoreGate(config.deployId, config.plugin.bundled === "temporal");
+  const stopOpening = new AbortController();
 
   const attachments = new Attachments({ bucket, deployId: config.deployId, maxBytes: config.attachmentMaxBytes });
   const relay = createRelay({
@@ -95,6 +96,7 @@ export async function serve(
   let closing = false;
   const close = async () => {
     closing = true;
+    stopOpening.abort();
     relay.close();
     server.close();
     await gate.close();
@@ -113,6 +115,7 @@ export async function serve(
       bucket,
       log,
       moving: (ids) => gate.setMoving(ids),
+      signal: stopOpening.signal,
       ...(options.beforeMove ? { beforeMove: options.beforeMove } : {}),
       ...(options.afterMove ? { afterMove: options.afterMove } : {}),
       ...(options.retry ? { retry: options.retry } : {}),

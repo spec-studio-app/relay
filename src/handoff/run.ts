@@ -188,14 +188,20 @@ export async function moveOpenWorkflows(o: HandoffOptions): Promise<MoveResult |
     } catch {
       throw new StartupError(TEMPORAL_UNREACHABLE);
     }
-    const workers = await createWorkers({
+    let workers;
+    try {
+      workers = await createWorkers({
       connection: native,
       namespace: o.temporal.namespace,
       taskQueue: o.temporal.taskQueue,
       keys: o.keys,
       activities: createActivities({ bucket: o.bucket, log: o.log }),
       maxConcurrentWorkflowTaskExecutions: MOVE_TASK_SLOTS,
-    });
+      });
+    } catch (error) {
+      await native.close().catch(() => undefined);
+      throw error;
+    }
     const running = workers.run();
     const result: MoveResult = { specs: 0, desks: 0, configs: 0, closed: 0, failed: [], closedIds: [] };
     /** A spec run that completed by its own rule (its grace period ended while the old worker ran). */

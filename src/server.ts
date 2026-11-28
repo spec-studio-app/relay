@@ -156,9 +156,9 @@ export function createRelay(config: RelayConfig): Relay {
         res.status(429).json({ error: "Too many wrong pairing codes. Wait 15 minutes, then try again." });
         return;
       }
-    } catch {
+    } catch (error) {
       log({ event: "pair_failed" });
-      res.status(503).json({ error: "The relay cannot reach its store now. Try again later." });
+      res.status(503).json({ error: error instanceof StoreUnavailableError && error.message !== STORE_UNAVAILABLE_TEXT ? error.message : "The relay cannot reach its store now. Try again later." });
       return;
     }
     const secret = randomBytes(32).toString("base64url");
@@ -166,9 +166,9 @@ export function createRelay(config: RelayConfig): Relay {
     let ok: boolean;
     try {
       ok = await backend.pair(codeHash, secretHash, now());
-    } catch {
+    } catch (error) {
       log({ event: "pair_failed" });
-      res.status(503).json({ error: "The relay cannot reach its store now. Try again later." });
+      res.status(503).json({ error: error instanceof StoreUnavailableError && error.message !== STORE_UNAVAILABLE_TEXT ? error.message : "The relay cannot reach its store now. Try again later." });
       return;
     }
     if (!ok) {
@@ -196,8 +196,8 @@ export function createRelay(config: RelayConfig): Relay {
         return;
       }
       removed = await backend.unpair(hash);
-    } catch {
-      res.status(503).json({ error: "The relay cannot reach its store now. Try again later." });
+    } catch (error) {
+      res.status(503).json({ error: error instanceof StoreUnavailableError && error.message !== STORE_UNAVAILABLE_TEXT ? error.message : "The relay cannot reach its store now. Try again later." });
       return;
     }
     if (!removed) {

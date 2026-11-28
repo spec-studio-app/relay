@@ -53,7 +53,13 @@ async function oldRelay(h: Harness): Promise<void> {
   await h.close();
 }
 
-async function start(h: Harness, logs: LogEntry[], dataDir: string, beforeMove: (w: { workflowId: string; kind: string }) => void | Promise<void>): Promise<{ relay: ServingRelay; port: number; printed: string[] }> {
+async function start(
+  h: Harness,
+  logs: LogEntry[],
+  dataDir: string,
+  beforeMove: (w: { workflowId: string; kind: string }) => void | Promise<void>,
+  afterMove?: (w: { workflowId: string; kind: string }) => void | Promise<void>,
+): Promise<{ relay: ServingRelay; port: number; printed: string[] }> {
   const port = await freePort();
   const config = loadConfig({
     PORT: String(port),
@@ -70,6 +76,7 @@ async function start(h: Harness, logs: LogEntry[], dataDir: string, beforeMove: 
   const relay = await serve(config, (e) => logs.push(e), (text) => void printed.push(text), {
     signals: false,
     beforeMove,
+    ...(afterMove ? { afterMove } : {}),
     retry: { firstMs: 300, maxMs: 1_000 },
   });
   await relay.listening;
@@ -181,6 +188,33 @@ test("relay-handoff-crashloop R1.S1, R2.S1, R2.S3, R4.S2: HTTP serves while the 
     }
     await eventually(async () => (await typeOf(h, deskWorkflowId(h.deployId, other))) === "SpecStudioEntity", 30_000);
     await eventually(async () => !!(await relay!.gate.desks.get({ repoKey: other }).catch(() => null)), 10_000);
+  } finally {
+    await relay?.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("relay-handoff-crashloop review: an error of the whole move (Temporal does not answer) waits and tries again; the relay does not exit", { skip }, async () => {
+  const h = await harness(env!, { keysText: newKeysText() });
+  const dataDir = mkdtempSync(join(tmpdir(), "relay-retry-"));
+  const logs: LogEntry[] = [];
+  let relay: ServingRelay | null = null;
+  try {
+    await oldRelay(h);
+    let throws = 1;
+    ({ relay } = await start(
+      h,
+      logs,
+      dataDir,
+      () => {},
+      () => {
+        if (throws-- > 0) throw new Error("Temporal does not answer");
+      },
+    ));
+    await relay.ready;
+    assert.ok(logs.some((e) => e.event === "handoff_retry_failed" && /Temporal does not answer/.test(String(e.reason))));
+    assert.equal(await typeOf(h, relayConfigWorkflowId(h.deployId), "config"), "SpecStudioEntity");
+    assert.ok(await relay.gate.config.verifyAgent(sha(AGENT_SECRET)));
   } finally {
     await relay?.close();
     rmSync(dataDir, { recursive: true, force: true });
