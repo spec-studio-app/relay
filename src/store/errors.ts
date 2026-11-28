@@ -46,8 +46,11 @@ export const STORE_UNAVAILABLE_TEXT = "The relay's store is not available. Try a
 
 /** The store does not answer now: a plugin that restarts, or a write that lost too many races. */
 export class StoreUnavailableError extends Error {
-  constructor(message: string = STORE_UNAVAILABLE_TEXT) {
+  /** The store's own reason for the log (for example the plugin's text). The message stays the user's text. */
+  reason?: string;
+  constructor(message: string = STORE_UNAVAILABLE_TEXT, reason?: string) {
     super(message);
+    if (reason) this.reason = reason;
   }
 }
 

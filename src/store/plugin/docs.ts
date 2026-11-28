@@ -22,10 +22,10 @@ export type Outcome<T, R> =
 
 /** The relay's store error for a plugin error. Other errors stay as they are. */
 export function storeError(error: unknown): unknown {
-  if (isPluginError(error, "unavailable")) return new StoreUnavailableError();
+  if (isPluginError(error, "unavailable")) return new StoreUnavailableError(undefined, error.message);
   if (isPluginError(error, "refused") || isPluginError(error, "bad_settings")) return new StoreRefusedError(error.message);
   // Any other plugin error (an internal error, a call the plugin does not know): the store cannot do the call now.
-  if (error instanceof PluginError) return new StoreUnavailableError();
+  if (error instanceof PluginError) return new StoreUnavailableError(undefined, error.message);
   return error;
 }
 
@@ -103,7 +103,7 @@ export class Docs {
         throw storeError(error);
       }
     }
-    throw new StoreUnavailableError();
+    throw new StoreUnavailableError(undefined, `A write of ${collection}/${key} lost ${MAX_TRIES} races in a row.`);
   }
 
   /**
