@@ -13,6 +13,7 @@ import { PROTOCOL_VERSIONS, PluginClient } from "../../vendor/plugin-sdk/index.j
 import { StoreRefusedError, StoreUnavailableError } from "../errors.js";
 import type { RelayStore, StoreIdentity } from "../types.js";
 import { Docs } from "./docs.js";
+import { repairImported } from "./repair.js";
 import { PluginConfigStore } from "./pluginConfigStore.js";
 import { PluginDeskStore } from "./pluginDeskStore.js";
 import { PluginSpecStore } from "./pluginSpecStore.js";
@@ -164,6 +165,8 @@ export async function openPluginStore(
       try {
         // Another deploy's data stops the start before anything is written.
         await configStore.read();
+        // The documents of plugin-json's import of the old JSON store get the relay's attributes.
+        await repairImported(docs, config.deployId, o.log);
         // The timers first: a failure there stops the start before a new
         // config makes a pairing code that would never be printed.
         await specs.startTimers();

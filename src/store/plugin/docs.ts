@@ -112,6 +112,13 @@ export class Docs {
    * of values could pass the plugin's message limit, but one document cannot
    * (the plugin refuses a write that large).
    */
+  /** The keys and attributes of a collection's documents, with no values. */
+  async listAttributes(collection: string, filter: Attributes): Promise<Array<{ key: string; attributes: Attributes }>> {
+    const pageSize = this.client.info.limits.maxPageSize;
+    const items = await guard(() => this.client.state.listAll({ collection, filter, withValues: false, pageSize }));
+    return items.map((item) => ({ key: item.key, attributes: item.attributes }));
+  }
+
   async list<T>(collection: string, filter: Attributes): Promise<Array<{ key: string; value: T; version: string; attributes: Attributes }>> {
     const pageSize = this.client.info.limits.maxPageSize;
     const items = await guard(() => this.client.state.listAll({ collection, filter, withValues: false, pageSize }));
