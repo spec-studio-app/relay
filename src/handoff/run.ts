@@ -136,6 +136,58 @@ export async function listRaw(connection: Connection, namespace: string, query: 
   return out;
 }
 
+/** What a describe tells about a failed move: the problems that Temporal reports, and the pending workflow task's attempt. */
+export interface FailureDetails {
+  problems?: string;
+  attempt?: number;
+  /** The workflow task is in a failed state: Temporal refuses every update until a task completes. */
+  stuck?: boolean;
+}
+
+/** The text in a failed update's reason when the workflow's task is in a failed state. */
+const TASK_FAILED_STATE = /Workflow Task in failed state/i;
+
+/** The details for a `handoff_failed` line, from the raw describe of the workflow (null when it failed) and the move's reason. */
+export function failureDetails(
+  d: temporal.api.workflowservice.v1.IDescribeWorkflowExecutionResponse | null,
+  reason: string,
+): FailureDetails {
+  const out: FailureDetails = {};
+  const payload = d?.workflowExecutionInfo?.searchAttributes?.indexedFields?.TemporalReportedProblems;
+  if (payload?.data) {
+    try {
+      const value: unknown = JSON.parse(Buffer.from(payload.data).toString("utf8"));
+      const items = Array.isArray(value) ? value.map(String) : [String(value)];
+      if (items.length > 0) out.problems = items.join(", ").slice(0, 300);
+    } catch {
+      // Not JSON: no problems field.
+    }
+  }
+  const attempt = d?.pendingWorkflowTask?.attempt;
+  if (typeof attempt === "number" && attempt > 0) out.attempt = attempt;
+  if (TASK_FAILED_STATE.test(reason) || (out.attempt !== undefined && out.attempt > 1)) out.stuck = true;
+  return out;
+}
+
+/** The raw describe of the latest run, or null when it fails. */
+async function describeRaw(connection: Connection, namespace: string, workflowId: string) {
+  try {
+    return await connection.workflowService.describeWorkflowExecution({ namespace, execution: { workflowId } });
+  } catch {
+    return null;
+  }
+}
+
+/** True for an update error that the workflow itself gave (its validator refused): another try gets the same answer. */
+function refusedByWorkflow(error: unknown): boolean {
+  const e = error as { name?: string; cause?: { name?: string } };
+  return e?.name === "WorkflowUpdateFailedError" && e.cause?.name === "ApplicationFailure";
+}
+
+/** The pauses between two tries of the `handoff` update. */
+const UPDATE_RETRY_FIRST_MS = 500;
+const UPDATE_RETRY_MAX_MS = 5_000;
+
 /** The `mirror` memo of a closed spec run, or null when no key of PAYLOAD_KEYS decrypts it. */
 export async function decodeMirrorMemo(e: RawExecution, keys: PayloadKeys): Promise<SpecMemo | null> {
   const payload = e.memo?.fields?.mirror;
@@ -148,14 +200,76 @@ export async function decodeMirrorMemo(e: RawExecution, keys: PayloadKeys): Prom
   }
 }
 
-/** The open workflows of the old relay types for this deploy ID. */
-export async function openOldWorkflows(connection: Connection, namespace: string, config: Client, deployId: string): Promise<OpenWorkflow[]> {
+/** The latest run of a workflow ID, as describe gives it. */
+export interface LatestRun {
+  type: string;
+  running: boolean;
+}
+
+/** The visibility query for the open old spec and desk workflows. No RelayDeployId: its visibility records can be wrong (Loomis, relay 0.8.2). */
+export const OLD_OPEN_QUERY = `ExecutionStatus = 'Running' AND WorkflowType IN ('${OLD_TYPES.spec}', '${OLD_TYPES.desk}')`;
+
+const OLD_TYPE_NAMES = new Set<string>(Object.values(OLD_TYPES));
+
+/** The kind of an old spec or desk workflow ID of this deploy, or null. */
+export function oldKindOf(workflowId: string, deployId: string): "spec" | "desk" | null {
+  if (workflowId.startsWith(`spec-${deployId}-`)) return "spec";
+  if (workflowId.startsWith(`desk-${deployId}-`)) return "desk";
+  return null;
+}
+
+/**
+ * The open old spec and desk workflows of this deploy. Visibility gives the
+ * candidates (by type, then by the workflow ID prefix of the deploy), and
+ * describe tells the truth: visibility can list a closed run as running, or
+ * miss a running one from a query on a search attribute. `extra` are IDs to
+ * check also (the retry list). A describe that fails keeps the workflow:
+ * the move then fails and retries, and no workflow is dropped by error.
+ */
+export async function findOldWorkflows(
+  deployId: string,
+  list: () => Promise<string[]>,
+  describe: (workflowId: string) => Promise<LatestRun | null>,
+  extra: string[] = [],
+): Promise<OpenWorkflow[]> {
+  const ids = [...new Set([...(await list()), ...extra])];
   const out: OpenWorkflow[] = [];
-  const query = `ExecutionStatus = 'Running' AND RelayDeployId = '${deployId}' AND WorkflowType IN ('${OLD_TYPES.spec}', '${OLD_TYPES.desk}')`;
-  for (const e of await listRaw(connection, namespace, query)) {
-    const workflowId = e.execution?.workflowId;
-    if (workflowId) out.push({ workflowId, kind: e.type?.name === OLD_TYPES.spec ? "spec" : "desk" });
+  for (const workflowId of ids) {
+    const kind = oldKindOf(workflowId, deployId);
+    if (!kind) continue;
+    let latest: LatestRun | null;
+    try {
+      latest = await describe(workflowId);
+    } catch {
+      out.push({ workflowId, kind });
+      continue;
+    }
+    if (latest && latest.running && OLD_TYPE_NAMES.has(latest.type)) out.push({ workflowId, kind });
   }
+  return out;
+}
+
+/** The latest run of a workflow ID with the raw describe (no payload is decoded), or null when there is none. */
+export async function describeLatest(connection: Connection, namespace: string, workflowId: string): Promise<LatestRun | null> {
+  try {
+    const d = await connection.workflowService.describeWorkflowExecution({ namespace, execution: { workflowId } });
+    const info = d.workflowExecutionInfo;
+    // Status 1 is RUNNING (temporal.api.enums.v1.WorkflowExecutionStatus).
+    return { type: info?.type?.name ?? "", running: info?.status === 1 };
+  } catch (error) {
+    if ((error as { code?: number }).code === 5 || /not found/i.test(String((error as Error).message))) return null;
+    throw error;
+  }
+}
+
+/** The open workflows of the old relay types for this deploy ID. `extra`: IDs to check also, for example the retry list. */
+export async function openOldWorkflows(connection: Connection, namespace: string, config: Client, deployId: string, extra: string[] = []): Promise<OpenWorkflow[]> {
+  const out = await findOldWorkflows(
+    deployId,
+    async () => (await listRaw(connection, namespace, OLD_OPEN_QUERY)).map((e) => e.execution?.workflowId ?? "").filter(Boolean),
+    (workflowId) => describeLatest(connection, namespace, workflowId),
+    extra,
+  );
   const configId = relayConfigWorkflowId(deployId);
   try {
     const d = await config.workflow.getHandle(configId).describe();
@@ -166,11 +280,26 @@ export async function openOldWorkflows(connection: Connection, namespace: string
   return out;
 }
 
-/** Part 1: move each open old workflow to the plugin. Null when there was none. */
-export async function moveOpenWorkflows(o: HandoffOptions): Promise<MoveResult | null> {
+/**
+ * Part 1: move each open old workflow to the plugin. Null when there was none.
+ * `expected`: the retry list of the last try. Each of them that is not open
+ * any more (its latest run closed, for example the owner terminated it) is
+ * logged as `handoff_closed` and leaves the list.
+ */
+export async function moveOpenWorkflows(o: HandoffOptions, expected: OpenWorkflow[] = []): Promise<MoveResult | null> {
   const { connection, data, config } = await clientsFor(o.temporal, o.keys);
   try {
-    const open = await openOldWorkflows(connection, o.temporal.namespace, config, o.deployId);
+    const open = await openOldWorkflows(
+      connection,
+      o.temporal.namespace,
+      config,
+      o.deployId,
+      expected.filter((w) => w.kind !== "config").map((w) => w.workflowId),
+    );
+    for (const w of expected) {
+      if (open.some((x) => x.workflowId === w.workflowId)) continue;
+      o.log({ event: "handoff_closed", kind: w.kind, workflowId: w.workflowId, reason: "Its latest run is not an open run of the old relay type." });
+    }
     if (open.length === 0) return null;
     o.log({ event: "handoff_started", workflows: open.length });
 
@@ -231,11 +360,23 @@ export async function moveOpenWorkflows(o: HandoffOptions): Promise<MoveResult |
           if (latest.type === PLUGIN_WORKFLOW_TYPE) break;
           if (latest.status.name !== "RUNNING") throw new Error(`the run ended as ${latest.status.name}`);
           if (tries >= 3) throw new Error("the workflow did not continue as the plugin's type");
-          await withLimit(
-            handle.executeUpdate(handoffUpdate, { args: [boundFor(w.workflowId)] }),
-            Math.max(1, end - Date.now()),
-            "the handoff update did not complete in time",
-          );
+          // Another worker on the task queue (the plugin's, during a retry) can take the update's
+          // workflow task and fail it: send the update again until the move's time ends.
+          for (let pauseMs = UPDATE_RETRY_FIRST_MS; ; pauseMs = Math.min(UPDATE_RETRY_MAX_MS, pauseMs * 2)) {
+            try {
+              await withLimit(
+                handle.executeUpdate(handoffUpdate, { args: [boundFor(w.workflowId)] }),
+                Math.max(1, end - Date.now()),
+                "the handoff update did not complete in time",
+              );
+              break;
+            } catch (error) {
+              if (refusedByWorkflow(error) || Date.now() + pauseMs >= end) throw error;
+              const now = await handle.describe().catch(() => null);
+              if (now && (now.type === PLUGIN_WORKFLOW_TYPE || now.status.name !== "RUNNING")) break;
+              await new Promise((r) => setTimeout(r, pauseMs));
+            }
+          }
           for (;;) {
             const status = (await client.workflow.getHandle(w.workflowId, latest.runId).describe()).status.name;
             if (status === "CONTINUED_AS_NEW") break;
@@ -256,9 +397,24 @@ export async function moveOpenWorkflows(o: HandoffOptions): Promise<MoveResult |
           o.log({ event: "handoff_closed_during_move", workflowId: w.workflowId });
           return;
         }
+        // A latest run that closed (the owner terminated it) is not a failed move: it leaves the list.
+        if (w.kind !== "config") {
+          const latest = await describeLatest(connection, o.temporal.namespace, w.workflowId).catch(() => undefined);
+          if (latest === null || (latest && !latest.running && OLD_TYPE_NAMES.has(latest.type))) {
+            o.log({ event: "handoff_closed", kind: w.kind, workflowId: w.workflowId, reason: "Its latest run is closed." });
+            return;
+          }
+        }
         // The reason has no payload: update and describe errors hold only Temporal's text and the validator's.
+        const reason = errorChain(error);
         result.failed.push(w);
-        o.log({ event: "handoff_failed", kind: w.kind, workflowId: w.workflowId, reason: errorChain(error) });
+        o.log({
+          event: "handoff_failed",
+          kind: w.kind,
+          workflowId: w.workflowId,
+          reason,
+          ...failureDetails(await describeRaw(connection, o.temporal.namespace, w.workflowId), reason),
+        });
       }
     };
     try {
