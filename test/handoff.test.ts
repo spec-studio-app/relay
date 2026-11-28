@@ -158,7 +158,8 @@ test("relay-plugins-only R5.S1, R5.S2, R5.S3, R5.S5, R6.S2: the handoff moves th
       const agent = await connectAgent(t.base, SECRETS.agent, { type: "hello", version: 3, repos: [REPO] });
       const welcome = await agent.next("welcome");
       assert.match(welcome.store.storeId, new RegExp(`^temporal:default/[^/]+/${h.deployId}$`));
-      const waiting = await agent.next("message");
+      // The moved runs can take some seconds before plugin-temporal lists them (README, the upgrade).
+      const waiting = await agent.next("message", undefined, 60_000);
       assert.equal(waiting.message.text, "Waits for the Mac");
       await agent.close();
 
@@ -281,6 +282,32 @@ test("relay-plugins-only R5: a closed spec whose memo no key decrypts is skipped
       await store.start({ log: (e) => logs.push(e), print: () => {} });
       assert.deepEqual(logs.filter((e) => e.event === "handoff_closed_skipped").map((e) => e.workflowId), [specWorkflowId(h.deployId, gone.repoKey, "old-key")]);
       assert.deepEqual(logs.filter((e) => e.event === "handoff_closed_specs").map((e) => [e.closedSpecs, e.skipped]), [[0, 1]]);
+    } finally {
+      await store.close();
+    }
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("relay-plugins-only R5: a spec that closes by its own rule during the move does not stop the start", { skip }, async () => {
+  const h = await harness(env!, { graceMs: 1500, keysText: newKeysText() });
+  const dataDir = mkdtempSync(join(tmpdir(), "relay-handoff-"));
+  const logs: LogEntry[] = [];
+  try {
+    await h.startConfig("ABCD-EFGH");
+    const ending = specAddress(REPO, "ending");
+    await h.mirror.sync(ending, { lines: [{ line: 1, event: { kind: "status" } }], first: true, state: show("ending", { stage: "merged", status: "done" }), turn: null });
+    // The old relay stops; the grace timer fires while no worker runs, so its task waits for the next worker.
+    await h.close();
+    await new Promise((r) => setTimeout(r, 2500));
+    const store = await newStore(h, logs, dataDir);
+    try {
+      await store.start({ log: (e) => logs.push(e), print: () => {} });
+      assert.deepEqual(logs.filter((e) => e.event === "handoff_failed"), []);
+      const closedDuring = logs.some((e) => e.event === "handoff_closed_during_move");
+      const moved = logs.some((e) => e.event === "handoff_moved" && e.workflowId === specWorkflowId(h.deployId, ending.repoKey, "ending"));
+      assert.ok(closedDuring || moved, "the spec either closed by itself or moved");
     } finally {
       await store.close();
     }

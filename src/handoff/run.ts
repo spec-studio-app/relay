@@ -33,6 +33,8 @@ export const OLD_TYPES = { spec: "specWorkflow", desk: "deskWorkflow", config: "
 export const HANDOFF_KEY = "handoff";
 /** How long the relay waits for one workflow to continue as new. */
 const MOVE_TIMEOUT_MS = 60_000;
+/** How long the relay waits for a spec that closes by its own rule during the move. */
+const CLOSE_WAIT_MS = 30_000;
 /** How many workflows move at the same time. */
 const MOVE_PARALLEL = 32;
 
@@ -48,6 +50,8 @@ export interface MoveResult {
   specs: number;
   desks: number;
   configs: number;
+  /** Specs that closed by their own rule during the move: the closed-spec records cover them. */
+  closed: number;
 }
 
 export interface HandoffOptions {
@@ -152,8 +156,21 @@ export async function moveOpenWorkflows(o: HandoffOptions): Promise<MoveResult |
       activities: createActivities({ bucket: o.bucket, log: o.log }),
     });
     const running = workers.run();
-    const result: MoveResult = { specs: 0, desks: 0, configs: 0 };
+    const result: MoveResult = { specs: 0, desks: 0, configs: 0, closed: 0 };
     const failed: string[] = [];
+    /** A spec run that completed by its own rule (its grace period ended while the old worker ran). */
+    const closedByItself = async (w: OpenWorkflow): Promise<boolean> => {
+      if (w.kind !== "spec") return false;
+      // A closing spec refuses the handoff while it removes its attachments: wait for its end.
+      const end = Date.now() + CLOSE_WAIT_MS;
+      for (;;) {
+        const latest = await data.workflow.getHandle(w.workflowId).describe().catch(() => null);
+        if (!latest || latest.type !== OLD_TYPES.spec) return false;
+        if (latest.status.name === "COMPLETED") return true;
+        if (latest.status.name !== "RUNNING" || Date.now() > end) return false;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    };
     const moveOne = async (w: OpenWorkflow): Promise<void> => {
       const client = w.kind === "config" ? config : data;
       try {
@@ -181,6 +198,11 @@ export async function moveOpenWorkflows(o: HandoffOptions): Promise<MoveResult |
         else result.configs++;
         o.log({ event: "handoff_moved", kind: w.kind, workflowId: w.workflowId });
       } catch (error) {
+        if (await closedByItself(w)) {
+          result.closed++;
+          o.log({ event: "handoff_closed_during_move", workflowId: w.workflowId });
+          return;
+        }
         // The reason has no payload: update and describe errors hold only Temporal's text.
         failed.push(w.workflowId);
         o.log({ event: "handoff_failed", kind: w.kind, workflowId: w.workflowId, reason: (error as Error).message });
