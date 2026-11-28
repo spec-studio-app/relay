@@ -28,8 +28,8 @@ import {
   type DeskMessage,
   type DeskReport,
   type DeskState,
-} from "./workflows/types.js";
-import { DESK_REFUSED_TYPE, type DeskListFilter, type DeskReadResult, type DeskSyncLine, type DeskSyncResult } from "./workflows/deskRules.js";
+} from "./rules/types.js";
+import { DESK_REFUSED_TYPE, type DeskListFilter, type DeskReadResult, type DeskSyncLine, type DeskSyncResult } from "./rules/deskRules.js";
 import { DESK_WORKFLOW_TYPE, SA } from "./workflows/searchAttributes.js";
 import { DeskNotFoundError, DeskRefusedError, TimeoutError } from "./store/errors.js";
 import type { DeskStore, ListedDesk } from "./store/types.js";

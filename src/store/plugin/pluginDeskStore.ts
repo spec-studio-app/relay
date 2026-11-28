@@ -5,8 +5,8 @@
 import { randomUUID } from "node:crypto";
 import type { Logger } from "../../log.js";
 import type { Attributes, NewEvent } from "../../vendor/plugin-sdk/index.js";
-import { initialDeskState, type Attachment, type DeskAddress, type DeskMessage, type DeskReport, type DeskState } from "../../workflows/types.js";
-import { MAX_WAIT_MS, hasNewer, readCursor, type RuleEnv } from "../../workflows/inboxRules.js";
+import { initialDeskState, type Attachment, type DeskAddress, type DeskMessage, type DeskReport, type DeskState } from "../../rules/types.js";
+import { MAX_WAIT_MS, hasNewer, readCursor, type RuleEnv } from "../../rules/inboxRules.js";
 import {
   applyDeskAck,
   applyDeskSend,
@@ -20,33 +20,21 @@ import {
   type DeskReadResult,
   type DeskSyncLine,
   type DeskSyncResult,
-} from "../../workflows/deskRules.js";
+} from "../../rules/deskRules.js";
 import { DeskNotFoundError, DeskRefusedError } from "../errors.js";
 import type { DeskStore, ListedDesk } from "../types.js";
 import { KeyQueue, OTHER_DEPLOY_TEXT, guard, waitForChange, type Doc, type Docs } from "./docs.js";
 import { StoreRefusedError } from "../errors.js";
+import { DESKS, deskAttributes, type DeskDoc } from "./layout.js";
 
-export const DESKS = "desks";
+export { DESKS } from "./layout.js";
 
-interface DeskDoc {
-  version: 1;
-  state: DeskState;
-}
 
 /** The stream of a desk's events. */
 export function deskStream(repoKey: string): string {
   return `desk:${repoKey}`;
 }
 
-function attributesOf(s: DeskState): Attributes {
-  const memo = deskMemo(s);
-  return {
-    repoKey: s.desk.repoKey,
-    deployId: s.deployId,
-    pendingForMac: memo.waitingForMac > 0,
-    pendingForCoordinator: memo.unreadForCoordinator > 0,
-  };
-}
 
 export class PluginDeskStore implements DeskStore {
   private readonly queue = new KeyQueue();
@@ -83,7 +71,7 @@ export class PluginDeskStore implements DeskStore {
         const state = mine ? structuredClone(mine.value.state) : initialDeskState(this.o.deployId, make!);
         const out = fn(state);
         if (!out.changed) return { result: out.result };
-        return { write: { value: { version: 1, state }, attributes: attributesOf(state) }, result: out.result };
+        return { write: { value: { version: 1, state }, attributes: deskAttributes(state) }, result: out.result };
       }),
     );
   }

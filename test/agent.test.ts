@@ -4,7 +4,7 @@ import type { TestWorkflowEnvironment } from "@temporalio/testing";
 import { eventually, harness, startTestServer } from "./temporal.js";
 import { AGENT_SECRET, callTool, connectAgent, signIn, sleep, startRelay } from "./helpers.js";
 import { repoKeyOf } from "../src/mirror.js";
-import { DESK_GONE_TEXT, DESK_OFF_TEXT, specWorkflowId } from "../src/workflows/types.js";
+import { DESK_GONE_TEXT, DESK_OFF_TEXT, specWorkflowId } from "../src/rules/types.js";
 import { SA } from "../src/workflows/searchAttributes.js";
 import { RELAY_VERSION } from "../src/version.js";
 

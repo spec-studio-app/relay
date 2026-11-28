@@ -37,7 +37,7 @@ import {
   type SpecAddress,
   type SpecMemo,
   type SpecWorkflowState,
-} from "./workflows/types.js";
+} from "./rules/types.js";
 import { SA as SAKeys, SPEC_WORKFLOW_TYPE } from "./workflows/searchAttributes.js";
 import { SpecClosingError, SpecDroppedError, SpecNotFoundError, TimeoutError } from "./store/errors.js";
 import type { ListFilter, ListedSpec, SpecStore } from "./store/types.js";

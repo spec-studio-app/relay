@@ -86,8 +86,8 @@ import { WebSocketServer, WebSocket } from "ws";
 import type { Logger } from "./log.js";
 import type { AgentBackend } from "./backend.js";
 import { INCOMPATIBLE_CLOSE_CODE, MIN_APP_VERSION_FOR_WIRE, RELAY_VERSION, SUPPORTED_WIRES, WIRE_VERSION } from "./version.js";
-import type { DeskAddress, DeskMessage, DeskReport, Message, SpecAddress } from "./workflows/types.js";
-import { DESK_ARCHIVED_TEXT, DESK_GONE_TEXT } from "./workflows/types.js";
+import type { DeskAddress, DeskMessage, DeskReport, Message, SpecAddress } from "./rules/types.js";
+import { DESK_ARCHIVED_TEXT, DESK_GONE_TEXT } from "./rules/types.js";
 import { repoKeyOf } from "./store/address.js";
 
 export interface CallResult {

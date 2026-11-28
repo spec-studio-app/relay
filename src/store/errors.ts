@@ -1,5 +1,5 @@
 // The errors of a store. Both stores throw the same ones.
-import { CLOSING_TEXT, DESK_OFF_TEXT, DROPPED_TEXT } from "../workflows/types.js";
+import { CLOSING_TEXT, DESK_OFF_TEXT, DROPPED_TEXT } from "../rules/types.js";
 
 export class TimeoutError extends Error {
   constructor() {

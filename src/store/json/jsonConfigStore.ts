@@ -7,9 +7,9 @@
 // so no write of one process can undo a write of the other.
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import * as rules from "../../workflows/configRules.js";
-import type { TokenPair } from "../../workflows/configRules.js";
-import { initialRelayConfigState, type RelayConfigState, type StoredClient, type StoredToken } from "../../workflows/types.js";
+import * as rules from "../../rules/configRules.js";
+import type { TokenPair } from "../../rules/configRules.js";
+import { initialRelayConfigState, type RelayConfigState, type StoredClient, type StoredToken } from "../../rules/types.js";
 import type { RelayConfigStore } from "../types.js";
 import { readText, writeAtomic, type WriteHooks } from "./files.js";
 

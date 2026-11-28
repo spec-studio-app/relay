@@ -15,7 +15,7 @@ import {
 } from "@temporalio/workflow";
 import type { Activities } from "../activities.js";
 import { checkBound, type Bound } from "./bound.js";
-import { CLOSING_TEXT, FINISHED_GRACE_MS, specWorkflowId, type Message, type SpecWorkflowState } from "./types.js";
+import { CLOSING_TEXT, FINISHED_GRACE_MS, specWorkflowId, type Message, type SpecWorkflowState } from "../rules/types.js";
 import { SA } from "./searchAttributes.js";
 import {
   MAX_WAIT_MS,
@@ -38,7 +38,7 @@ import {
   type StateInput,
   type SyncInput,
   type SyncResult,
-} from "./specRules.js";
+} from "../rules/specRules.js";
 
 export {
   lastSyncLine,
@@ -52,7 +52,7 @@ export {
   type SyncInput,
   type SyncLine,
   type SyncResult,
-} from "./specRules.js";
+} from "../rules/specRules.js";
 
 export const syncUpdate = defineUpdate<SyncResult, [SyncInput, Bound]>("sync");
 export const sendUpdate = defineUpdate<{ seq: number; message: Message }, [SendInput, Bound]>("send");

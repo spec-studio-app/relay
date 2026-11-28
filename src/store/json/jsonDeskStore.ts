@@ -14,8 +14,8 @@ import {
   type DeskMessage,
   type DeskReport,
   type DeskState,
-} from "../../workflows/types.js";
-import { MAX_WAIT_MS, hasNewer, readCursor, type RuleEnv } from "../../workflows/inboxRules.js";
+} from "../../rules/types.js";
+import { MAX_WAIT_MS, hasNewer, readCursor, type RuleEnv } from "../../rules/inboxRules.js";
 import {
   applyDeskAck,
   applyDeskSend,
@@ -29,7 +29,7 @@ import {
   type DeskReadResult,
   type DeskSyncLine,
   type DeskSyncResult,
-} from "../../workflows/deskRules.js";
+} from "../../rules/deskRules.js";
 import { DeskNotFoundError, DeskRefusedError } from "../errors.js";
 import type { DeskStore, ListedDesk } from "../types.js";
 import { TEMP_SUFFIX, readText, removeFile, writeAtomic, type WriteHooks } from "./files.js";

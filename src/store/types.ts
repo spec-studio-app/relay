@@ -5,9 +5,9 @@
 import type { OAuthClientInformationFull } from "@modelcontextprotocol/sdk/shared/auth.js";
 import type { Logger } from "../log.js";
 import type { PayloadKey } from "../config.js";
-import type { ListFilter, ReadResult, StateInput, SyncInput, SyncResult } from "../workflows/specRules.js";
-import type { TokenPair } from "../workflows/configRules.js";
-import type { DeskListFilter, DeskReadResult, DeskSyncLine, DeskSyncResult } from "../workflows/deskRules.js";
+import type { ListFilter, ReadResult, StateInput, SyncInput, SyncResult } from "../rules/specRules.js";
+import type { TokenPair } from "../rules/configRules.js";
+import type { DeskListFilter, DeskReadResult, DeskSyncLine, DeskSyncResult } from "../rules/deskRules.js";
 import type {
   Attachment,
   DeskAddress,
@@ -22,7 +22,7 @@ import type {
   SpecWorkflowState,
   StoredClient,
   StoredToken,
-} from "../workflows/types.js";
+} from "../rules/types.js";
 
 export type { DeskListFilter, ListFilter, TokenPair };
 

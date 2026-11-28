@@ -5,7 +5,7 @@ import type { TestWorkflowEnvironment } from "@temporalio/testing";
 import { eventually, harness, startTestServer } from "./temporal.js";
 import { AGENT_SECRET, callTool, connectAgent, signIn } from "./helpers.js";
 import { repoKeyOf, specAddress } from "../src/mirror.js";
-import { DESK_ARCHIVED_TEXT, effectiveTurn } from "../src/workflows/types.js";
+import { DESK_ARCHIVED_TEXT, effectiveTurn } from "../src/rules/types.js";
 
 let env: TestWorkflowEnvironment;
 before(async () => {

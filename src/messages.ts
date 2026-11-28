@@ -5,9 +5,9 @@ import { repoKeyOf } from "./store/address.js";
 import { DeskNotFoundError, DeskRefusedError, SpecClosingError, SpecDroppedError, SpecNotFoundError, StoreRefusedError, StoreUnavailableError } from "./store/errors.js";
 import type { DeskStore, SpecStore } from "./store/types.js";
 import type { ToolText } from "./offline.js";
-import type { Attachment, DeskAddress, DeskMessage, DeskState, Message, SpecAddress, StatusChange, Turn } from "./workflows/types.js";
-import type { ReadResult } from "./workflows/specRules.js";
-import { DESK_ARCHIVED_REFUSAL, DESK_ARCHIVED_TEXT, DESK_GONE_TEXT, effectiveTurn, pauseOf } from "./workflows/types.js";
+import type { Attachment, DeskAddress, DeskMessage, DeskState, Message, SpecAddress, StatusChange, Turn } from "./rules/types.js";
+import type { ReadResult } from "./rules/specRules.js";
+import { DESK_ARCHIVED_REFUSAL, DESK_ARCHIVED_TEXT, DESK_GONE_TEXT, effectiveTurn, pauseOf } from "./rules/types.js";
 import { limitText, NO_BUCKET_TEXT, type AttachmentOwner, type Attachments } from "./attachments.js";
 
 export const READ_WAIT_MS = 20_000;

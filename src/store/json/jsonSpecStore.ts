@@ -15,7 +15,7 @@ import {
   type SpecAddress,
   type SpecMemo,
   type SpecWorkflowState,
-} from "../../workflows/types.js";
+} from "../../rules/types.js";
 import {
   MAX_WAIT_MS,
   applyAck,
@@ -38,7 +38,7 @@ import {
   type StateInput,
   type SyncInput,
   type SyncResult,
-} from "../../workflows/specRules.js";
+} from "../../rules/specRules.js";
 import { SpecClosingError, SpecDroppedError, SpecNotFoundError } from "../errors.js";
 import type { ListedSpec, SpecRef, SpecStore } from "../types.js";
 import { TEMP_SUFFIX, readText, removeFile, writeAtomic, type WriteHooks } from "./files.js";

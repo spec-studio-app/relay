@@ -18,7 +18,7 @@ import { ConfigStore } from "../src/configStore.js";
 import { storeAgentBackend, storeOAuthStore } from "../src/store/adapters.js";
 import { relayConfigWorkflow, setPairCodeUpdate } from "../src/workflows/relayConfig.js";
 import { WorkflowExecutionAlreadyStartedError } from "@temporalio/client";
-import { initialRelayConfigState, relayConfigWorkflowId } from "../src/workflows/types.js";
+import { initialRelayConfigState, relayConfigWorkflowId } from "../src/rules/types.js";
 import { configTaskQueue } from "../src/temporal/connection.js";
 import { boundFor } from "../src/workflows/bound.js";
 import { makePairCode, pairCodeHash } from "../src/startup.js";

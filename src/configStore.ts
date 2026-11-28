@@ -22,7 +22,7 @@ import {
   type TokenPair,
 } from "./workflows/relayConfig.js";
 import { boundFor } from "./workflows/bound.js";
-import { relayConfigWorkflowId, type RelayConfigState, type StoredClient, type StoredToken } from "./workflows/types.js";
+import { relayConfigWorkflowId, type RelayConfigState, type StoredClient, type StoredToken } from "./rules/types.js";
 
 export class ConfigStore implements RelayConfigStore {
   constructor(

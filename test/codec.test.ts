@@ -7,7 +7,7 @@ import { eventually, harness, startTestServer } from "./temporal.js";
 import { AesGcmCodec, configCodec, dataCodec, newPayloadKeys } from "../src/codec.js";
 import { parsePayloadKeys } from "../src/config.js";
 import { specAddress } from "../src/mirror.js";
-import { relayConfigWorkflowId, specWorkflowId } from "../src/workflows/types.js";
+import { relayConfigWorkflowId, specWorkflowId } from "../src/rules/types.js";
 import { issueTokensUpdate, setReposUpdate } from "../src/workflows/relayConfig.js";
 import { sendUpdate } from "../src/workflows/spec.js";
 import { boundFor } from "../src/workflows/bound.js";
@@ -315,7 +315,7 @@ test("a spec workflow started with a start input for another ID ends at once", a
   const h = await harness(env);
   try {
     const spec = specAddress("/Users/me/code/bound", "real");
-    const { initialSpecState } = await import("../src/workflows/types.js");
+    const { initialSpecState } = await import("../src/rules/types.js");
     const { specWorkflow } = await import("../src/workflows/spec.js");
     const handle = await h.clients.data.workflow.start(specWorkflow, {
       workflowId: specWorkflowId(h.deployId, spec.repoKey, "other"),

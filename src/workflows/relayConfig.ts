@@ -12,11 +12,11 @@ import {
   workflowInfo,
 } from "@temporalio/workflow";
 import { checkBound, type Bound } from "./bound.js";
-import { relayConfigWorkflowId, type RelayConfigState, type StoredClient, type StoredToken } from "./types.js";
-import * as rules from "./configRules.js";
-import type { TokenPair } from "./configRules.js";
+import { relayConfigWorkflowId, type RelayConfigState, type StoredClient, type StoredToken } from "../rules/types.js";
+import * as rules from "../rules/configRules.js";
+import type { TokenPair } from "../rules/configRules.js";
 
-export { NOT_PAIRED, type TokenPair } from "./configRules.js";
+export { NOT_PAIRED, type TokenPair } from "../rules/configRules.js";
 
 export const setPairCodeUpdate = defineUpdate<void, [{ hash: string; expiresAt: number }, Bound]>("pairCode");
 export const pairUpdate = defineUpdate<boolean, [{ codeHash: string; secretHash: string; at: string }, Bound]>("pair");

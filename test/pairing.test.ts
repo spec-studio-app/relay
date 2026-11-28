@@ -6,7 +6,7 @@ import { AGENT_SECRET, callTool, connectAgent, rejectedStatus, signIn, sleep } f
 import { makePairCode } from "../src/startup.js";
 import { RELAY_VERSION } from "../src/version.js";
 import { PairLimit } from "../src/server.js";
-import { relayConfigWorkflowId } from "../src/workflows/types.js";
+import { relayConfigWorkflowId } from "../src/rules/types.js";
 
 let env: TestWorkflowEnvironment;
 before(async () => {

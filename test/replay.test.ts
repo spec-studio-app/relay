@@ -16,7 +16,7 @@ import { specAddress } from "../src/mirror.js";
 import { parsePayloadKeys } from "../src/config.js";
 import { configCodec, dataCodec } from "../src/codec.js";
 import { WORKFLOWS_PATH } from "../src/worker.js";
-import { relayConfigWorkflowId, specWorkflowId } from "../src/workflows/types.js";
+import { relayConfigWorkflowId, specWorkflowId } from "../src/rules/types.js";
 import { pairCodeHash } from "../src/startup.js";
 
 const FIXTURES = fileURLToPath(new URL("../../test/fixtures/", import.meta.url));

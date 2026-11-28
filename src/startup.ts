@@ -16,7 +16,7 @@ import type { Logger } from "./log.js";
 import { configTaskQueue } from "./temporal/connection.js";
 import { relayConfigWorkflow, setPairCodeUpdate } from "./workflows/relayConfig.js";
 import { boundFor } from "./workflows/bound.js";
-import { initialRelayConfigState, relayConfigWorkflowId } from "./workflows/types.js";
+import { initialRelayConfigState, relayConfigWorkflowId } from "./rules/types.js";
 import { SEARCH_ATTRIBUTE_KEYS } from "./workflows/searchAttributes.js";
 
 

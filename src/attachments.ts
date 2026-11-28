@@ -3,7 +3,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { attachmentPrefix, deskAttachmentPrefix } from "./activities.js";
 import type { Bucket } from "./bucket.js";
-import type { Attachment, DeskAddress, SpecAddress } from "./workflows/types.js";
+import type { Attachment, DeskAddress, SpecAddress } from "./rules/types.js";
 
 /** The owner of an attachment: a spec, or a desk (`desk: true`). */
 export type AttachmentOwner = SpecAddress | (DeskAddress & { desk: true });

@@ -6,7 +6,7 @@ import type { DeskStore, RelayConfigStore, SpecStore } from "./store/types.js";
 import { repoKeyOf } from "./store/address.js";
 import { StoreUnavailableError } from "./store/errors.js";
 import { ARCHIVED_REPO_TEXT } from "./messages.js";
-import { DESK_GONE_TEXT, EVENT_LIMIT, effectiveTurn, mirrorFields, pauseOf, type Turn } from "./workflows/types.js";
+import { DESK_GONE_TEXT, EVENT_LIMIT, effectiveTurn, mirrorFields, pauseOf, type Turn } from "./rules/types.js";
 
 export interface ToolText {
   ok: boolean;

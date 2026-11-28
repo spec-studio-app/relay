@@ -16,9 +16,9 @@ import {
   workflowInfo,
 } from "@temporalio/workflow";
 import { checkBound, type Bound } from "./bound.js";
-import { deskWorkflowId, type DeskMessage, type DeskState } from "./types.js";
+import { deskWorkflowId, type DeskMessage, type DeskState } from "../rules/types.js";
 import { SA } from "./searchAttributes.js";
-import { MAX_WAIT_MS, hasNewer, readCursor, type AckInput, type ReadInput, type RuleEnv, type SendInput } from "./inboxRules.js";
+import { MAX_WAIT_MS, hasNewer, readCursor, type AckInput, type ReadInput, type RuleEnv, type SendInput } from "../rules/inboxRules.js";
 import {
   DESK_REFUSED_TYPE,
   applyDeskAck,
@@ -32,7 +32,7 @@ import {
   type DeskReportInput,
   type DeskSyncInput,
   type DeskSyncResult,
-} from "./deskRules.js";
+} from "../rules/deskRules.js";
 
 export const deskReportUpdate = defineUpdate<{ applied: boolean }, [DeskReportInput, Bound]>("report");
 export const deskSendUpdate = defineUpdate<{ seq: number; message: DeskMessage }, [SendInput, Bound]>("send");
