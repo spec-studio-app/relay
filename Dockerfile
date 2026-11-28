@@ -38,6 +38,9 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY --from=build /app/dist/src ./dist/src
 COPY package.json ./
 COPY --from=plugins /out/plugin-json /out/plugin-temporal /usr/local/lib/relay/plugins/
+# The CA certificates for the plugins (static Go binaries): plugin-temporal
+# reaches Temporal over TLS and the bucket over HTTPS. Node has its own.
+COPY --from=plugins /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 RUN ln -s /app/dist/src/cli.js /usr/local/bin/relay && chmod +x /app/dist/src/cli.js \
  && mkdir -p /data && chown 1000:1000 /data
 # The data folder of plugin-json (and of plugin-temporal's blobs when no

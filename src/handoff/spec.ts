@@ -175,12 +175,15 @@ export async function specWorkflow(input: SpecWorkflowState): Promise<void> {
     }
     if (!tooLong()) {
       // A finished spec with empty inboxes: wait the grace period. Any update
-      // in it (a read, a late line, a message) starts it again.
+      // in it (a read, a late line, a message) starts it again. A handoff ends
+      // the wait at once: the spec moves to plugin-temporal with its grace
+      // period. In a history with no handoff, `handoff` stays false, so the
+      // old histories replay the same.
       const seen = activity;
-      const interrupted = await condition(() => activity !== seen || !done() || tooLong(), s.graceMs ?? FINISHED_GRACE_MS);
+      const interrupted = await condition(() => activity !== seen || !done() || tooLong() || handoff, s.graceMs ?? FINISHED_GRACE_MS);
       if (interrupted) continue;
       await condition(allHandlersFinished);
-      if (activity !== seen || !done()) continue;
+      if (activity !== seen || !done() || handoff) continue;
       // From here the validators refuse every update, so nothing that the
       // relay accepted can be lost when the workflow ends.
       closing = true;

@@ -4,7 +4,7 @@
 // relay starts with RELAY_STORE=temporal and the same settings.
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -230,6 +230,55 @@ test("relay-plugins-only R5.S4: a handoff that stops in the middle continues at 
       const last = logs.filter((e) => e.event === "handoff_moved_all").at(-1)!;
       assert.equal(Number(last.specs) + Number(last.configs), 3, "two specs and the config moved at the second start");
       for (const slug of ["one", "two", "three"]) assert.ok(await store.specs.state(specAddress(REPO, slug)));
+    } finally {
+      await store.close();
+    }
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("relay-plugins-only R5: a merged spec in its grace hour still moves to plugin-temporal", { skip }, async () => {
+  const h = await harness(env!, { graceMs: 3_600_000, keysText: newKeysText() });
+  const dataDir = mkdtempSync(join(tmpdir(), "relay-handoff-"));
+  const logs: LogEntry[] = [];
+  try {
+    await h.startConfig("ABCD-EFGH");
+    const merged = specAddress(REPO, "just-merged");
+    await h.mirror.sync(merged, { lines: [{ line: 1, event: { kind: "status" } }], first: true, state: show("just-merged", { stage: "merged", status: "done" }), turn: null });
+    await h.close();
+    const store = await newStore(h, logs, dataDir);
+    try {
+      await store.start({ log: (e) => logs.push(e), print: () => {} });
+      assert.equal(await typeOf(h, specWorkflowId(h.deployId, merged.repoKey, "just-merged")), "SpecStudioEntity");
+      assert.ok(await store.specs.state(merged), "the merged spec is in the plugin, in its grace period");
+      assert.deepEqual(logs.filter((e) => e.event === "handoff_failed"), []);
+    } finally {
+      await store.close();
+    }
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("relay-plugins-only R5: a closed spec whose memo no key decrypts is skipped and logged, and the start works", { skip }, async () => {
+  const k = () => randomBytes(32).toString("base64");
+  const configKey = `config:c1:${k()}`;
+  const h = await harness(env!, { graceMs: 300, keysText: `data:old:${k()},${configKey}` });
+  const dataDir = mkdtempSync(join(tmpdir(), "relay-handoff-"));
+  const logs: LogEntry[] = [];
+  try {
+    await h.startConfig("ABCD-EFGH");
+    const gone = specAddress(REPO, "old-key");
+    await h.mirror.sync(gone, { lines: [{ line: 1, event: { kind: "status" } }], first: true, state: show("old-key", { stage: "merged", status: "done" }), turn: null });
+    await eventually(async () => (await h.clients.data.workflow.getHandle(specWorkflowId(h.deployId, gone.repoKey, "old-key")).describe()).status.name === "COMPLETED", 20_000);
+    await h.close();
+    // The owner removed the old data key: only a new data key and the same config key.
+    const store = await newStore({ ...h, keysText: `data:new:${k()},${configKey}` }, logs, dataDir);
+    try {
+      await store.start({ log: (e) => logs.push(e), print: () => {} });
+      assert.deepEqual(logs.filter((e) => e.event === "handoff_closed_skipped").map((e) => e.workflowId), [specWorkflowId(h.deployId, gone.repoKey, "old-key")]);
+      assert.deepEqual(logs.filter((e) => e.event === "handoff_closed_specs").map((e) => [e.closedSpecs, e.skipped]), [[0, 1]]);
     } finally {
       await store.close();
     }

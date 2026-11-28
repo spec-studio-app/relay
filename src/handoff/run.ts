@@ -14,7 +14,9 @@
 //
 // serve loads this file with a dynamic import, only with RELAY_STORE=temporal.
 // The old workflow code loads only when there is an open old workflow.
-import type { Client, WorkflowExecutionInfo } from "@temporalio/client";
+import type { Client, Connection } from "@temporalio/client";
+import { defaultPayloadConverter } from "@temporalio/common";
+import type { temporal } from "@temporalio/proto";
 import type { Bucket } from "../bucket.js";
 import type { PayloadKeys, TemporalSettings } from "../config.js";
 import type { Logger } from "../log.js";
@@ -23,6 +25,7 @@ import { relayConfigWorkflowId, type SpecMemo } from "../rules/types.js";
 import type { Docs } from "../store/plugin/docs.js";
 import { CLOSED_KEEP_MS, CONFIG_COLLECTION, closedDocument } from "../store/plugin/layout.js";
 import { connectClient, makeClients } from "./connection.js";
+import { dataCodec } from "../codec.js";
 
 /** The relay types of the old workflows. */
 export const OLD_TYPES = { spec: "specWorkflow", desk: "deskWorkflow", config: "relayConfigWorkflow" } as const;
@@ -64,17 +67,48 @@ async function clientsFor(t: TemporalSettings, keys: PayloadKeys) {
   }
 }
 
+type RawExecution = temporal.api.workflow.v1.IWorkflowExecutionInfo;
+
+/**
+ * The executions that match a visibility query, with their payloads still
+ * encoded. The client's own list decodes every memo with the codec, so one
+ * memo of a key that is gone would stop the whole list. A namespace with no
+ * RelayDeployId search attribute never had the old relay: no execution.
+ */
+export async function listRaw(connection: Connection, namespace: string, query: string): Promise<RawExecution[]> {
+  const out: RawExecution[] = [];
+  let nextPageToken: Uint8Array | undefined;
+  try {
+    do {
+      const page = await connection.workflowService.listWorkflowExecutions({ namespace, query, nextPageToken });
+      out.push(...(page.executions ?? []));
+      nextPageToken = page.nextPageToken?.length ? page.nextPageToken : undefined;
+    } while (nextPageToken);
+  } catch (error) {
+    if (!/RelayDeployId/.test(String((error as Error).message))) throw error;
+  }
+  return out;
+}
+
+/** The `mirror` memo of a closed spec run, or null when no key of PAYLOAD_KEYS decrypts it. */
+export async function decodeMirrorMemo(e: RawExecution, keys: PayloadKeys): Promise<SpecMemo | null> {
+  const payload = e.memo?.fields?.mirror;
+  if (!payload) return null;
+  try {
+    const [plain] = await dataCodec(keys).decode([payload as never]);
+    return defaultPayloadConverter.fromPayload<SpecMemo>(plain);
+  } catch {
+    return null;
+  }
+}
+
 /** The open workflows of the old relay types for this deploy ID. */
-export async function openOldWorkflows(data: Client, config: Client, deployId: string): Promise<OpenWorkflow[]> {
+export async function openOldWorkflows(connection: Connection, namespace: string, config: Client, deployId: string): Promise<OpenWorkflow[]> {
   const out: OpenWorkflow[] = [];
   const query = `ExecutionStatus = 'Running' AND RelayDeployId = '${deployId}' AND WorkflowType IN ('${OLD_TYPES.spec}', '${OLD_TYPES.desk}')`;
-  try {
-    for await (const wf of data.workflow.list({ query })) {
-      out.push({ workflowId: wf.workflowId, kind: wf.type === OLD_TYPES.spec ? "spec" : "desk" });
-    }
-  } catch (error) {
-    // A namespace with no RelayDeployId search attribute never had the old relay.
-    if (!/RelayDeployId/.test(String((error as Error).message))) throw error;
+  for (const e of await listRaw(connection, namespace, query)) {
+    const workflowId = e.execution?.workflowId;
+    if (workflowId) out.push({ workflowId, kind: e.type?.name === OLD_TYPES.spec ? "spec" : "desk" });
   }
   const configId = relayConfigWorkflowId(deployId);
   try {
@@ -90,7 +124,7 @@ export async function openOldWorkflows(data: Client, config: Client, deployId: s
 export async function moveOpenWorkflows(o: HandoffOptions): Promise<MoveResult | null> {
   const { connection, data, config } = await clientsFor(o.temporal, o.keys);
   try {
-    const open = await openOldWorkflows(data, config, o.deployId);
+    const open = await openOldWorkflows(connection, o.temporal.namespace, config, o.deployId);
     if (open.length === 0) return null;
     o.log({ event: "handoff_started", workflows: open.length });
 
@@ -166,27 +200,23 @@ export async function moveOpenWorkflows(o: HandoffOptions): Promise<MoveResult |
 export async function writeClosedSpecs(o: HandoffOptions & { docs: Docs; now?: () => number }): Promise<{ closedSpecs: number; skipped: number } | null> {
   if (await o.docs.get(CONFIG_COLLECTION, HANDOFF_KEY)) return null;
   const now = o.now ?? Date.now;
-  const { connection, data } = await clientsFor(o.temporal, o.keys);
+  const { connection } = await clientsFor(o.temporal, o.keys);
   let closedSpecs = 0;
   let skipped = 0;
   try {
     const query = `ExecutionStatus = 'Completed' AND RelayDeployId = '${o.deployId}' AND WorkflowType = '${OLD_TYPES.spec}'`;
-    const runs: WorkflowExecutionInfo[] = [];
-    try {
-      for await (const wf of data.workflow.list({ query })) runs.push(wf);
-    } catch (error) {
-      if (!/RelayDeployId/.test(String((error as Error).message))) throw error;
-    }
-    for (const wf of runs) {
-      const closedAt = wf.closeTime?.getTime() ?? now();
+    for (const e of await listRaw(connection, o.temporal.namespace, query)) {
+      const workflowId = e.execution?.workflowId ?? "";
+      const seconds = e.closeTime?.seconds;
+      const closedAt = seconds != null ? Number(seconds) * 1000 + Math.floor((e.closeTime?.nanos ?? 0) / 1e6) : now();
       if (now() - closedAt >= CLOSED_KEEP_MS) continue;
-      const memo = (wf.memo as { mirror?: SpecMemo } | undefined)?.mirror;
+      const memo = await decodeMirrorMemo(e, o.keys);
       const prefix = `spec-${o.deployId}-`;
-      const match = wf.workflowId.startsWith(prefix) ? /^([0-9a-f]{12})-(.+)$/.exec(wf.workflowId.slice(prefix.length)) : null;
+      const match = workflowId.startsWith(prefix) ? /^([0-9a-f]{12})-(.+)$/.exec(workflowId.slice(prefix.length)) : null;
       if (!memo || !match) {
-        // A memo that the codec could not decrypt (an old key that is gone), or an ID of another form.
+        // A memo that no key decrypts (an old key that is gone), or an ID of another form.
         skipped++;
-        o.log({ event: "handoff_closed_skipped", workflowId: wf.workflowId });
+        o.log({ event: "handoff_closed_skipped", workflowId });
         continue;
       }
       const doc = closedDocument({ repoKey: match[1], slug: match[2], closedAt, memo }, o.deployId);

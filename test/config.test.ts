@@ -295,3 +295,8 @@ test("relay-plugins-only R2.S5: RELAY_STORE with RELAY_PLUGIN stops with a messa
   const message = errorOf({ ...validEnv(), RELAY_STORE: "json", RELAY_PLUGIN: "/bin/p" });
   assert.match(message, /Set RELAY_STORE or RELAY_PLUGIN, not both/);
 });
+
+test("relay-plugins-only: RELAY_PLUGIN_DIR is a relay setting, never a setting of another plugin", () => {
+  const config = loadConfig({ PUBLIC_URL: "https://relay.example.com", OWNER_PASSWORD_HASH: BCRYPT, RELAY_PLUGIN: "/bin/p", RELAY_PLUGIN_DIR: "/opt/p", RELAY_PLUGIN_ADDRESS: "a:1" });
+  assert.deepEqual(config.plugin.settings, { address: "a:1" });
+});

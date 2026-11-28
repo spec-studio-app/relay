@@ -74,4 +74,4 @@ jobs:
       # Both bundled plugins are in the image at the fixed path.
       - name: Check the bundled plugins
         run: |
-          docker run --rm --entrypoint sh relay:test -c 'test -x /usr/local/lib/relay/plugins/plugin-json && test -x /usr/local/lib/relay/plugins/plugin-temporal && /usr/local/lib/relay/plugins/plugin-temporal --version'
+          docker run --rm --entrypoint sh relay:test -c 'test -x /usr/local/lib/relay/plugins/plugin-json && test -x /usr/local/lib/relay/plugins/plugin-temporal && test -s /etc/ssl/certs/ca-certificates.crt && /usr/local/lib/relay/plugins/plugin-temporal --version'

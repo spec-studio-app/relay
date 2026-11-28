@@ -255,7 +255,7 @@ export function splitCommand(text: string): string[] {
 }
 
 /** The RELAY_PLUGIN_ variables that are relay settings, not plugin settings. */
-const PLUGIN_RESERVED = new Set(["RELAY_PLUGIN_URL", "RELAY_PLUGIN_TOKEN"]);
+const PLUGIN_RESERVED = new Set(["RELAY_PLUGIN_URL", "RELAY_PLUGIN_TOKEN", "RELAY_PLUGIN_DIR"]);
 const PLUGIN_PREFIX = "RELAY_PLUGIN_";
 
 /** The handshake settings: each RELAY_PLUGIN_<NAME> as <name>, in lowercase. */
