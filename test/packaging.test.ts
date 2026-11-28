@@ -15,14 +15,14 @@ test("the dev compose profile publishes the Temporal Web UI on loopback only", (
   assert.deepEqual(ports, ["127.0.0.1:8233:8233"]);
 });
 
-test("relay-plugin-host R6.S2: the package and the Helm chart say relay version 0.7.0", () => {
+test("relay-plugins-only: the package and the Helm chart say relay version 0.8.0", () => {
   const pkg = JSON.parse(readFileSync(`${root}package.json`, "utf8")) as { version: string };
   const lock = JSON.parse(readFileSync(`${root}package-lock.json`, "utf8")) as { version: string };
   const chart = readFileSync(`${root}chart/relay/Chart.yaml`, "utf8");
-  assert.equal(pkg.version, "0.7.0");
-  assert.equal(lock.version, "0.7.0");
-  assert.match(chart, /^version: 0\.7\.0$/m);
-  assert.match(chart, /^appVersion: "0\.7\.0"$/m);
+  assert.equal(pkg.version, "0.8.0");
+  assert.equal(lock.version, "0.8.0");
+  assert.match(chart, /^version: 0\.8\.0$/m);
+  assert.match(chart, /^appVersion: "0\.8\.0"$/m);
 });
 
 test("pluggable-relay-store R5.S3: Compose runs the JSON store with a volume, and Temporal only in the dev profile", () => {
@@ -35,16 +35,25 @@ test("pluggable-relay-store R5.S3: Compose runs the JSON store with a volume, an
   assert.match(temporal, /profiles: \["dev"\]/);
 });
 
-test("pluggable-relay-store R5.S4: the README starts with the JSON store and explains the switch", () => {
+test("relay-plugins-only R7.S1, R7.S2: the README starts on plugin-json, describes both bundled plugins and the upgrade, and names no built-in store as current", () => {
   const readme = readFileSync(`${root}README.md`, "utf8");
   const compose = readme.slice(readme.indexOf("### Docker Compose"), readme.indexOf("Then run:"));
   assert.doesNotMatch(compose, /TEMPORAL_|PAYLOAD_KEYS/, "the first run needs no Temporal setting");
-  assert.match(readme, /^### The JSON store \(the default\)$/m);
-  assert.match(readme, /^### The Temporal store$/m);
-  const sw = readme.slice(readme.indexOf("### Switch between stores"), readme.indexOf("## Step 3"));
-  assert.match(sw, /lost/);
-  assert.match(sw, /switch when no message waits/);
-  assert.match(sw, /last 20 activity lines/);
+  assert.match(readme, /^### plugin-json \(the default\)$/m);
+  assert.match(readme, /^### plugin-temporal$/m);
+  assert.match(readme, /^#### Share the store with the Mac$/m);
+  assert.doesNotMatch(readme, /^### The (JSON|Temporal) store/m);
+  const upgrade = readme.slice(readme.indexOf("### Upgrade from a relay with a built-in store"), readme.indexOf("## Step 3"));
+  assert.match(upgrade, /keep the same settings/);
+  assert.match(upgrade, /backup-relay-json-/);
+  assert.match(upgrade, /handoff/);
+  assert.match(upgrade, /The old worker and the plugin never run on one task queue at the same time/);
+  // The README names the pinned plugin-json version.
+  const pin = readFileSync(`${root}plugins.pin`, "utf8");
+  const version = /\[plugin-json\][^[]*?version=([0-9.]+)/.exec(pin)![1];
+  assert.match(readme, new RegExp(`\\[plugin-json\\]\\([^)]*\\) \\| ${version.replace(/\./g, "\\.")} \\|`));
+  const composeFile = readFileSync(`${root}compose.yaml`, "utf8");
+  assert.doesNotMatch(composeFile, /JSON store|Temporal store/);
 });
 
 function helm(args: string[]): string | null {
@@ -75,13 +84,18 @@ test("pluggable-relay-store R5.S1: the chart's defaults run the JSON store on a 
   assert.match(values, /the state is in the files of one pod/i);
 });
 
-test("pluggable-relay-store R5.S2: the chart with Temporal has no data volume and sets the Temporal settings", (t) => {
-  const out = helm(["--set", "store=temporal", "--set", "temporal.address=t:7233", "--set", "secrets.payloadKeys=k"]);
+test("relay-plugins-only R7: the chart with store temporal sets the plugin-temporal settings, and a data volume only with no bucket", (t) => {
+  const out = helm(["--set", "store=temporal", "--set", "temporal.address=t:7233", "--set", "secrets.payloadKeys=k", "--set", "bucket.endpoint=https://s3.example.com", "--set", "bucket.name=b", "--set", "secrets.bucketAccessKey=a", "--set", "secrets.bucketSecretKey=s"]);
   if (out === null) return t.skip("helm is not installed");
   assert.doesNotMatch(out, /PersistentVolumeClaim|mountPath: \/data|RELAY_DATA_DIR/);
   assert.match(out, /- name: RELAY_STORE\n\s+value: "temporal"/);
   assert.match(out, /- name: TEMPORAL_ADDRESS\n\s+value: "t:7233"/);
   assert.match(out, /key: PAYLOAD_KEYS/);
+  assert.match(out, /startupProbe:/);
+  // With no bucket, plugin-temporal keeps its blobs on the data volume.
+  const noBucket = helm(["--set", "store=temporal", "--set", "temporal.address=t:7233", "--set", "secrets.payloadKeys=k"])!;
+  assert.match(noBucket, /PersistentVolumeClaim/);
+  assert.match(noBucket, /- name: RELAY_DATA_DIR\n\s+value: \/data/);
   // An older values file with temporal.address and no store keeps Temporal.
   const inferred = helm(["--set", "temporal.address=t:7233", "--set", "secrets.payloadKeys=k"]);
   assert.match(inferred!, /- name: RELAY_STORE\n\s+value: "temporal"/);
@@ -126,21 +140,21 @@ test("relay-plugin-host R5.S2: the chart's defaults have no plugin; plugin.sidec
   assert.throws(() => helm(["--set", "plugin.command=x", "--set", "store=json"]), /not both/);
 });
 
-test("relay-plugin-host R6.S2: the release notes of 0.7.0 say that nothing changes for owners, and the release uses them", () => {
-  const notes = readFileSync(`${root}release-notes/0.7.0.md`, "utf8");
-  assert.match(notes, /\*\*Nothing changes for owners\.\*\*/);
+test("relay-plugins-only: the release notes of 0.8.0 tell the owner to keep the settings, and the release uses them", () => {
+  const notes = readFileSync(`${root}release-notes/0.8.0.md`, "utf8");
+  assert.match(notes, /\*\*Keep your settings\.\*\*/);
+  assert.match(notes, /\*\*The first start moves your data one time\.\*\*/);
   assert.match(notes, /RELAY_PLUGIN/);
   const release = readFileSync(`${root}.github/workflows/release.yml`, "utf8");
   assert.match(release, /release-notes\/\$version\.md/);
 });
 
-test("relay-plugin-host R6.S1: the README explains a store plugin and keeps JSON the default", () => {
+test("relay-plugin-host R6.S1: the README explains another plugin, and plugin-json stays the default", () => {
   const readme = readFileSync(`${root}README.md`, "utf8");
-  const section = readme.slice(readme.indexOf("### A store plugin"), readme.indexOf("### Switch between stores"));
-  assert.match(section, /plugin-json/);
-  assert.match(section, /plugin-temporal/);
+  const section = readme.slice(readme.indexOf("### Another plugin"), readme.indexOf("### Upgrade from a relay with a built-in store"));
   assert.match(section, /RELAY_PLUGIN_URL/);
-  assert.match(readme, /The JSON store stays the default/);
+  assert.match(section, /leave `RELAY_STORE` empty/);
+  assert.match(readme, /`RELAY_STORE=json`, the default/);
 });
 
 test("review: the chart refuses store: plugin alone, takes plugin.url, mounts the data volume in a sidecar with dataPath, and renders a values file with no plugin key", (t) => {

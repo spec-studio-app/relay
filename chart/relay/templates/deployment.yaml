@@ -10,7 +10,7 @@ metadata:
     {{- include "relay.labels" . | nindent 4 }}
 spec:
   # One replica: the relay keeps the one agent connection in its process. With
-  # the JSON store, the state is in the files of one pod: a second replica, or
+  # plugin-json, the state is in the files of one pod: a second replica, or
   # an old pod that runs beside a new one, would write the same files.
   replicas: 1
   strategy:
@@ -42,7 +42,7 @@ spec:
         runAsUser: 1000
         runAsGroup: 1000
         {{- if $data }}
-        # The volume of the JSON store belongs to the relay's group.
+        # The data volume (plugin-json's files) belongs to the relay's group.
         fsGroup: 1000
         {{- end }}
         seccompProfile:
@@ -80,9 +80,11 @@ spec:
             - name: RELAY_STORE
               value: {{ $store | quote }}
             {{- end }}
-            {{- if eq $store "json" }}
+            {{- if include "relay.dataVolume" . }}
             - name: RELAY_DATA_DIR
               value: /data
+            {{- end }}
+            {{- if eq $store "json" }}
             {{- else if eq $store "temporal" }}
             - name: TEMPORAL_ADDRESS
               value: {{ required "temporal.address is required with store: temporal" .Values.temporal.address | quote }}
@@ -145,6 +147,14 @@ spec:
               port: http
             initialDelaySeconds: 30
             periodSeconds: 30
+          # The first start after an upgrade from a built-in store moves the
+          # old data into the plugin before the port opens: give it up to 5 minutes.
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 60
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

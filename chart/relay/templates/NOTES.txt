@@ -1,5 +1,8 @@
 The relay starts at {{ .Values.publicUrl }}.
-It keeps its state in {{ $store := include "relay.store" . }}{{ if eq $store "json" }}files on the volume {{ include "relay.claimName" . }}{{ else if eq $store "plugin" }}a backend plugin{{ $p := fromYaml (include "relay.plugin" .) }} ({{ $p.command | default $p.url | default $p.sidecar.image }}){{ else }}Temporal at {{ .Values.temporal.address }}{{ end }}.
+It keeps its state in {{ $store := include "relay.store" . }}{{ if eq $store "json" }}the bundled plugin-json, with files on the volume {{ include "relay.claimName" . }}{{ else if eq $store "plugin" }}a backend plugin{{ $p := fromYaml (include "relay.plugin" .) }} ({{ $p.command | default $p.url | default $p.sidecar.image }}){{ else }}the bundled plugin-temporal, on Temporal at {{ .Values.temporal.address }} (namespace {{ .Values.temporal.namespace }}, deploy ID {{ .Values.deployId }}){{ end }}.
+After an upgrade from a relay with a built-in store, the first start moves the
+old data into the plugin. Look for imported_documents_repaired or
+handoff_moved_all in the log.
 
 On its first start it prints a pairing code. Read it with:
 

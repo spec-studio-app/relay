@@ -1,16 +1,20 @@
 # Spec Studio relay with Docker Compose.
 #
-#   The JSON store (the default):  docker compose up
-#   Your own Temporal:             set TEMPORAL_ADDRESS and PAYLOAD_KEYS in .env
+#   plugin-json (the default):     docker compose up
+#   plugin-temporal on your own
+#   Temporal:                      set TEMPORAL_ADDRESS and PAYLOAD_KEYS in .env
 #                                  (RELAY_STORE=temporal is optional), then
 #                                  docker compose up
 #   A local dev Temporal:          set TEMPORAL_ADDRESS=temporal:7233 and
 #                                  PAYLOAD_KEYS in .env, then
 #                                  docker compose --profile dev up
-#   A backend plugin:              set RELAY_PLUGIN (a command in the image)
+#   Another backend plugin:        set RELAY_PLUGIN (a command in the image)
 #                                  or RELAY_PLUGIN_URL and RELAY_PLUGIN_TOKEN
 #                                  (a sidecar, see the plugin service below),
 #                                  and leave RELAY_STORE empty
+#
+# The image includes plugin-json and plugin-temporal (plugins.pin); the relay
+# keeps its state only in a backend plugin.
 #
 # Put the settings in a .env file next to this file (see README.md). Quote the
 # password hash in single quotes: it holds `$` characters.
@@ -24,9 +28,10 @@ services:
     environment:
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8760}
       OWNER_PASSWORD_HASH: "${OWNER_PASSWORD_HASH:?Set OWNER_PASSWORD_HASH to a bcrypt hash of the owner password}"
-      # json or temporal. Empty: temporal when TEMPORAL_ADDRESS is set, else json.
+      # json (the bundled plugin-json) or temporal (the bundled plugin-temporal).
+      # Empty: temporal when TEMPORAL_ADDRESS is set, else json.
       RELAY_STORE: ${RELAY_STORE:-}
-      # The Temporal store only: make PAYLOAD_KEYS with docker run --rm ghcr.io/spec-studio-app/relay keys
+      # plugin-temporal only: make PAYLOAD_KEYS with docker run --rm ghcr.io/spec-studio-app/relay keys
       PAYLOAD_KEYS: "${PAYLOAD_KEYS:-}"
       # The dev profile's Temporal is temporal:7233.
       TEMPORAL_ADDRESS: ${TEMPORAL_ADDRESS:-}
@@ -46,7 +51,7 @@ services:
       UI_ORIGIN: ${UI_ORIGIN:-}
       EXTRA_REDIRECT_URIS: ${EXTRA_REDIRECT_URIS:-}
       CALL_TIMEOUT_MS: ${CALL_TIMEOUT_MS:-}
-      # A backend plugin as the store (optional; leave RELAY_STORE empty). A
+      # Another backend plugin as the store (optional; leave RELAY_STORE empty). A
       # command that the relay starts, or the URL of a plugin sidecar and its
       # token. Each plugin setting is RELAY_PLUGIN_<NAME>; add the ones that
       # your plugin needs here, for example RELAY_PLUGIN_ADDRESS.
@@ -54,7 +59,8 @@ services:
       RELAY_PLUGIN_URL: ${RELAY_PLUGIN_URL:-}
       RELAY_PLUGIN_TOKEN: ${RELAY_PLUGIN_TOKEN:-}
     volumes:
-      # The JSON store's files. The volume takes the owner of /data in the image.
+      # plugin-json's files (and plugin-temporal's blobs with no bucket). The
+      # volume takes the owner of /data in the image.
       - relay-data:/data
     depends_on:
       temporal:
