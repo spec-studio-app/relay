@@ -57,17 +57,21 @@ function pluginLog(log: Logger): (entry: { event: string; [key: string]: unknown
 }
 
 /** The environment of a stdio plugin: only what a program needs to run, no relay secret. */
-function childEnv(): NodeJS.ProcessEnv {
+function childEnv(plugin: PluginSettings): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const name of ["PATH", "HOME", "TMPDIR", "TZ", "LANG", "LC_ALL"]) {
     if (process.env[name] !== undefined) env[name] = process.env[name];
   }
-  return env;
+  // A bundled plugin's own variables (plugin-json reads DEPLOY_ID for its import of the old JSON files).
+  return { ...env, ...(plugin.env ?? {}) };
 }
 
 /** The text with each secret value replaced: a plugin's message could hold one. */
 function redact(text: string, plugin: PluginSettings): string {
-  const secrets = [...Object.values(plugin.settings), plugin.transport === "http" ? plugin.token : undefined];
+  const secretValues = plugin.secretSettings
+    ? plugin.secretSettings.map((name) => plugin.settings[name])
+    : Object.values(plugin.settings);
+  const secrets = [...secretValues, plugin.transport === "http" ? plugin.token : undefined];
   let out = text;
   for (const secret of secrets) if (secret && secret.length >= 4) out = out.split(secret).join("[secret]");
   return out;
@@ -76,14 +80,19 @@ function redact(text: string, plugin: PluginSettings): string {
 /** The owner's message when the relay cannot start or reach the plugin. */
 export function pluginStartText(plugin: PluginSettings, error: unknown): string {
   const reason = redact(error instanceof Error ? error.message : String(error), plugin);
-  const where =
-    plugin.transport === "stdio"
+  const where = plugin.bundled
+    ? `the bundled plugin-${plugin.bundled} (RELAY_STORE=${plugin.bundled})`
+    : plugin.transport === "stdio"
       ? `the plugin from RELAY_PLUGIN (${plugin.command})`
       : "the plugin at RELAY_PLUGIN_URL";
   const check =
-    plugin.transport === "stdio"
-      ? "Check the command and its arguments in RELAY_PLUGIN, and the RELAY_PLUGIN_ settings."
-      : "Check RELAY_PLUGIN_URL, RELAY_PLUGIN_TOKEN and the RELAY_PLUGIN_ settings, and that the plugin runs.";
+    plugin.bundled === "json"
+      ? "Check RELAY_DATA_DIR: the relay's user (uid 1000) must be able to write to it."
+      : plugin.bundled === "temporal"
+        ? "Check TEMPORAL_ADDRESS, TEMPORAL_NAMESPACE, the Temporal auth settings, PAYLOAD_KEYS and the bucket settings."
+        : plugin.transport === "stdio"
+          ? "Check the command and its arguments in RELAY_PLUGIN, and the RELAY_PLUGIN_ settings."
+          : "Check RELAY_PLUGIN_URL, RELAY_PLUGIN_TOKEN and the RELAY_PLUGIN_ settings, and that the plugin runs.";
   return `The relay cannot use ${where}: ${reason} The relay speaks protocol version ${PROTOCOL_VERSIONS.join(", ")}. ${check}`;
 }
 
@@ -95,7 +104,7 @@ export async function connectPlugin(plugin: PluginSettings, o: Pick<PluginStoreO
       return await PluginClient.startStdio({
         command: plugin.command,
         args: plugin.args,
-        env: childEnv(),
+        env: childEnv(plugin),
         host,
         settings: plugin.settings,
         log: pluginLog(o.log),
@@ -115,6 +124,13 @@ export async function openPluginStore(
   const plugin = config.plugin;
   if (!plugin) throw new StartupError("The plugin store needs RELAY_PLUGIN or RELAY_PLUGIN_URL.");
   const client = await connectPlugin(plugin, o);
+  o.log({
+    event: "plugin_started",
+    plugin: client.info.plugin.name,
+    version: client.info.plugin.version,
+    from: plugin.from,
+    ...(plugin.bundled ? { bundled: `plugin-${plugin.bundled}` } : {}),
+  });
   const docs = new Docs(client);
   const activities = createActivities({ bucket: o.bucket, log: o.log });
   const specs = new PluginSpecStore(docs, {
