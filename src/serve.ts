@@ -125,6 +125,11 @@ export async function serve(
       return;
     }
     await store.start({ log, print });
+    // close() ran during the start: nothing else closes this store.
+    if (closing) {
+      await store.close();
+      return;
+    }
     gate.open(store);
     log({ event: "store_ready", moving: gate.movingIds().length });
   })();

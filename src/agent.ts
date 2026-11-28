@@ -257,14 +257,14 @@ export class AgentHub {
   }
 
   /** True when the secret is a paired secret. Pairing is the only way to get one. */
-  async authorizedHash(hash: string | null): Promise<boolean | "unavailable"> {
+  async authorizedHash(hash: string | null): Promise<boolean | { unavailable: string }> {
     if (hash === null || !this.options.backend) return false;
     try {
       return await this.options.backend.verifyAgent(hash);
     } catch (error) {
       this.options.log({ event: "agent_verify_failed" });
       // The store is down or moves to plugin-temporal: a 503, so that the Mac retries and keeps its pairing.
-      if (error instanceof StoreUnavailableError) return "unavailable";
+      if (error instanceof StoreUnavailableError) return { unavailable: error.message };
       return false;
     }
   }
@@ -281,9 +281,12 @@ export class AgentHub {
       socket.destroy();
     };
     socket.on("error", onError);
-    const refuse = (status: string) => {
+    const refuse = (status: string, text?: string) => {
       if (!socket.destroyed) {
-        socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+        // The store's text (for example "moving"), as JSON like the other agent routes.
+        const body = text ? JSON.stringify({ error: text }) : "";
+        const type = text ? "Content-Type: application/json\r\n" : "";
+        socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n${type}Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
         socket.destroy();
       }
     };
@@ -294,9 +297,9 @@ export class AgentHub {
     });
     void Promise.race([this.authorizedHash(hash), timeout]).then((ok) => {
       clearTimeout(timer);
-      if (ok === "timeout" || ok === "unavailable") {
+      if (ok === "timeout" || typeof ok === "object") {
         this.options.log({ event: "agent_rejected", status: 503 });
-        refuse("503 Service Unavailable");
+        refuse("503 Service Unavailable", typeof ok === "object" ? ok.unavailable : undefined);
         return;
       }
       if (!ok) {

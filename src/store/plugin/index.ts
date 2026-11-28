@@ -183,7 +183,8 @@ export async function openPluginStore(
   /** The old workflows that did not move yet: the retry list. */
   let pending: Array<{ workflowId: string; kind: string }> = [];
   const stop = new AbortController();
-  o.signal?.addEventListener("abort", () => stop.abort());
+  if (o.signal?.aborted) stop.abort();
+  else o.signal?.addEventListener("abort", () => stop.abort());
   if (handoff) {
     // Until the relay-config workflow moved, the plugin does not start: the old
     // worker and the plugin then never poll one task queue at the same time.
@@ -200,6 +201,10 @@ export async function openPluginStore(
         o.moving?.(pending.map((w) => w.workflowId));
         tryAgain = pending.some((w) => w.kind === "config");
       } catch (error) {
+        // The first try cannot reach Temporal: most likely a setting (TEMPORAL_ADDRESS, TLS, auth,
+        // namespace). It stops the start with the owner's message, as before 0.8.1. A later error
+        // (Temporal went away during the move) waits and tries again.
+        if (attempt === 0 && error instanceof StartupError) throw error;
         o.log({ event: "handoff_retry_failed", reason: errorChain(error) });
         tryAgain = true;
       }
