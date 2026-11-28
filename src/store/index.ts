@@ -1,6 +1,7 @@
 // Open the relay's store: always a backend plugin. RELAY_STORE=json and
 // RELAY_STORE=temporal start the bundled plugin-json and plugin-temporal;
 // RELAY_PLUGIN and RELAY_PLUGIN_URL give another plugin.
+import type { PluginStoreOptions } from "./plugin/index.js";
 import type { Config } from "../config.js";
 import type { Bucket } from "../bucket.js";
 import type { Logger } from "../log.js";
@@ -20,7 +21,11 @@ export function storeReasonText(config: Pick<Config, "store" | "storeReason" | "
  * Open the plugin store. `handoff: false` is for the `relay` commands: only
  * the running relay moves the old Temporal store's workflows.
  */
-export async function openStore(config: Config, deps: { bucket: Bucket | null; log: Logger; handoff?: boolean }): Promise<RelayStore> {
+export async function openStore(
+  config: Config,
+  deps: { bucket: Bucket | null; log: Logger; handoff?: boolean } & Pick<PluginStoreOptions, "moving" | "retry" | "beforeMove" | "afterMove" | "signal">,
+): Promise<RelayStore> {
   const { openPluginStore } = await import("./plugin/index.js");
-  return openPluginStore(config, { bucket: deps.bucket, log: deps.log, codecDataKeys: config.payloadKeys?.data, handoff: deps.handoff });
+  const { bucket, log, handoff, ...rest } = deps;
+  return openPluginStore(config, { bucket, log, codecDataKeys: config.payloadKeys?.data, handoff, ...rest });
 }

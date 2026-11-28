@@ -37,7 +37,16 @@ export async function createWorkers(options: {
   taskQueue: string;
   keys: PayloadKeys;
   activities: Activities;
+  /**
+   * The workflow tasks that the worker runs at the same time (default: the
+   * SDK's). The handoff sets 2: a cold replay under a CPU limit then has the
+   * CPU and ends inside the 10 s workflow task timeout.
+   */
+  maxConcurrentWorkflowTaskExecutions?: number;
 }): Promise<RelayWorkers> {
+  const tasks = options.maxConcurrentWorkflowTaskExecutions
+    ? { maxConcurrentWorkflowTaskExecutions: options.maxConcurrentWorkflowTaskExecutions }
+    : {};
   const workflowBundleCode = await workflowBundle();
   const spec = await Worker.create({
     connection: options.connection,
@@ -46,6 +55,7 @@ export async function createWorkers(options: {
     workflowBundle: workflowBundleCode,
     activities: options.activities,
     dataConverter: { payloadCodecs: [dataCodec(options.keys)] },
+    ...tasks,
   });
   const config = await Worker.create({
     connection: options.connection,
@@ -53,6 +63,7 @@ export async function createWorkers(options: {
     taskQueue: configTaskQueue(options.taskQueue),
     workflowBundle: workflowBundleCode,
     dataConverter: { payloadCodecs: [configCodec(options.keys)] },
+    ...tasks,
   });
   let running: Promise<void> | null = null;
   return {
