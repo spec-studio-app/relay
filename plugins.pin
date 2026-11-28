@@ -21,5 +21,8 @@ sha256.darwin_arm64=db75b131215d5a008f378e56efa62ac9022c5ad860c38f7dbeaab13ceaa5
 
 [plugin-temporal]
 repo=spec-studio-app/plugin-temporal
-# No release yet: the first release (v0.1.0) replaces this ref.
-ref=cd0fbcfd66fe8727839a4a928ce3e0083d4d8d25
+version=0.1.0
+sha256.linux_amd64=90a61d126adb20b04a50047db2c9be27b1e85c109091812b1084e2a0f324208f
+sha256.linux_arm64=31f0e8e776a69c38fbb4041cd66c4ccc735a0d0ba52a1d1289dd01f21a9ca279
+sha256.darwin_amd64=8d78de21d7c0861a7a87951d48ed2799b12439d92e79e4e6665e942aab7761d8
+sha256.darwin_arm64=9839ae9008c06a8b720aa55293cfab47a7b51ceeccbdf5976361de45fc9f9fc9
