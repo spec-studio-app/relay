@@ -89,6 +89,7 @@ import { INCOMPATIBLE_CLOSE_CODE, MIN_APP_VERSION_FOR_WIRE, RELAY_VERSION, SUPPO
 import type { DeskAddress, DeskMessage, DeskReport, Message, SpecAddress } from "./rules/types.js";
 import { DESK_ARCHIVED_TEXT, DESK_GONE_TEXT } from "./rules/types.js";
 import { repoKeyOf } from "./store/address.js";
+import { StoreUnavailableError } from "./store/errors.js";
 
 export interface CallResult {
   ok: boolean;
@@ -251,12 +252,14 @@ export class AgentHub {
   }
 
   /** True when the secret is a paired secret. Pairing is the only way to get one. */
-  async authorizedHash(hash: string | null): Promise<boolean> {
+  async authorizedHash(hash: string | null): Promise<boolean | "unavailable"> {
     if (hash === null || !this.options.backend) return false;
     try {
       return await this.options.backend.verifyAgent(hash);
-    } catch {
+    } catch (error) {
       this.options.log({ event: "agent_verify_failed" });
+      // The store is down or moves to plugin-temporal: a 503, so that the Mac retries and keeps its pairing.
+      if (error instanceof StoreUnavailableError) return "unavailable";
       return false;
     }
   }
@@ -286,7 +289,7 @@ export class AgentHub {
     });
     void Promise.race([this.authorizedHash(hash), timeout]).then((ok) => {
       clearTimeout(timer);
-      if (ok === "timeout") {
+      if (ok === "timeout" || ok === "unavailable") {
         this.options.log({ event: "agent_rejected", status: 503 });
         refuse("503 Service Unavailable");
         return;

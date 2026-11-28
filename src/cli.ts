@@ -90,7 +90,8 @@ const command = process.argv[2] ?? "serve";
 try {
   switch (command) {
     case "serve":
-      await serve(loadConfig(process.env));
+      // HTTP listens before the store is open; a failure to open the store still stops the relay.
+      await (await serve(loadConfig(process.env))).ready;
       break;
     case "pair-code":
       await pairCode();

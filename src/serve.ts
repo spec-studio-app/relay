@@ -1,4 +1,4 @@
-// Run the relay: open the store, its startup checks, and the HTTP server.
+// Run the relay: the HTTP server, then the store and its startup checks behind a gate.
 import { createServer } from "node:http";
 import type { Config } from "./config.js";
 import { createRelay } from "./server.js";
@@ -9,17 +9,46 @@ import { MessageTools } from "./messages.js";
 import { Attachments } from "./attachments.js";
 import { openStore, storeReasonText } from "./store/index.js";
 import { storeAgentBackend, storeOAuthStore } from "./store/adapters.js";
+import { StoreGate } from "./store/gate.js";
+import type { PluginStoreOptions } from "./store/plugin/index.js";
 
 /** The /mcp body limit: room for a base64 attachment at the size limit. */
 export function mcpBodyLimit(attachmentMaxBytes: number): number {
   return Math.max(1024 * 1024, Math.ceil((attachmentMaxBytes * 4) / 3) * 2 + 1024 * 1024);
 }
 
-export async function serve(config: Config, log: Logger = consoleLogger, print = (text: string) => process.stdout.write(text + "\n")) {
+export interface ServeOptions extends Pick<PluginStoreOptions, "beforeMove" | "afterMove" | "retry"> {
+  /** False in tests: no SIGTERM and SIGINT handlers. */
+  signals?: boolean;
+}
+
+export interface ServingRelay {
+  /** The HTTP server listens. */
+  listening: Promise<void>;
+  /** The store opened and started: the gate lets calls through. */
+  ready: Promise<void>;
+  gate: StoreGate;
+  close(): Promise<void>;
+}
+
+/**
+ * Start the relay. HTTP opens first, on a gate in front of the store
+ * (src/store/gate.ts): /healthz answers at once, and a call that needs the
+ * store gets the "moving" error until the store is open. With
+ * RELAY_STORE=temporal, the store's opening includes the move of the old
+ * Temporal store's workflows, which can take minutes. The returned promise
+ * ends when the store is open; a failure there (a configuration error) is the
+ * caller's to report.
+ */
+export async function serve(
+  config: Config,
+  log: Logger = consoleLogger,
+  print: (text: string) => void = (text) => void process.stdout.write(text + "\n"),
+  options: ServeOptions = {},
+): Promise<ServingRelay> {
   const bucket = config.bucket ? new S3Bucket(config.bucket) : null;
   log({ event: "store_selected", store: config.store, reason: storeReasonText(config) });
-  const store = await openStore(config, { bucket, log });
-  await store.start({ log, print });
+  const gate = new StoreGate(config.deployId);
 
   const attachments = new Attachments({ bucket, deployId: config.deployId, maxBytes: config.attachmentMaxBytes });
   const relay = createRelay({
@@ -30,40 +59,72 @@ export async function serve(config: Config, log: Logger = consoleLogger, print =
     log,
     mcpBodyLimit: mcpBodyLimit(config.attachmentMaxBytes),
     // The codec endpoints decode Temporal payloads: only RELAY_STORE=temporal (plugin-temporal) has them.
-    codecDataKeys: store.codecDataKeys,
+    codecDataKeys: config.plugin.bundled === "temporal" ? config.payloadKeys?.data : undefined,
     uiOrigin: config.uiOrigin,
     agentBackend: storeAgentBackend({
-      specs: store.specs,
-      desks: store.desks,
-      config: store.config,
+      specs: gate.specs,
+      desks: gate.desks,
+      config: gate.config,
       attachments,
-      ...(store.identity ? { identity: () => store.identity!() } : {}),
+      identity: () => gate.identity(),
     }),
-    offline: new OfflineTools({ specs: store.specs, desks: store.desks, config: store.config }),
-    oauthStore: storeOAuthStore(store.config),
+    offline: new OfflineTools({ specs: gate.specs, desks: gate.desks, config: gate.config }),
+    oauthStore: storeOAuthStore(gate.config),
     localTools: (hub) =>
       new MessageTools({
-        specs: store.specs,
-        desks: store.desks,
+        specs: gate.specs,
+        desks: gate.desks,
         attachments,
         push: (spec, message) => hub.pushMessage(spec, message),
         pushDesk: (desk, message) => hub.pushDeskMessage(desk, message),
-        lastSyncAt: () => lastSyncAt(store.specs),
+        lastSyncAt: () => lastSyncAt(gate.specs),
         macTakesDesks: () => hub.macTakesDesks(),
-        helloRepos: async () => (await store.config.repos())?.repos ?? null,
-        archivedRepos: async () => (await store.config.archivedRepos())?.repos ?? null,
+        helloRepos: async () => (await gate.config.repos())?.repos ?? null,
+        archivedRepos: async () => (await gate.config.archivedRepos())?.repos ?? null,
       }),
   });
   const server = createServer(relay.app);
   relay.attach(server);
-  server.listen(config.port, () => log({ event: "listening", port: config.port }));
+  const listening = new Promise<void>((resolve) =>
+    server.listen(config.port, () => {
+      log({ event: "listening", port: config.port });
+      resolve();
+    }),
+  );
 
-  const shutdown = () => {
+  let closing = false;
+  const close = async () => {
+    closing = true;
     relay.close();
     server.close();
-    void store.close().then(() => process.exit(0));
-    setTimeout(() => process.exit(0), 10_000).unref();
+    await gate.close();
   };
-  process.on("SIGTERM", shutdown);
-  process.on("SIGINT", shutdown);
+  if (options.signals !== false) {
+    const shutdown = () => {
+      void close().then(() => process.exit(0));
+      setTimeout(() => process.exit(0), 10_000).unref();
+    };
+    process.on("SIGTERM", shutdown);
+    process.on("SIGINT", shutdown);
+  }
+
+  const ready = (async () => {
+    const store = await openStore(config, {
+      bucket,
+      log,
+      moving: (ids) => gate.setMoving(ids),
+      ...(options.beforeMove ? { beforeMove: options.beforeMove } : {}),
+      ...(options.afterMove ? { afterMove: options.afterMove } : {}),
+      ...(options.retry ? { retry: options.retry } : {}),
+    });
+    if (closing) {
+      await store.close();
+      return;
+    }
+    await store.start({ log, print });
+    gate.open(store);
+    log({ event: "store_ready", moving: gate.movingIds().length });
+  })();
+  ready.catch(() => undefined);
+  return { listening, ready, gate, close };
 }

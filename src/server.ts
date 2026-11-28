@@ -243,7 +243,7 @@ export function createRelay(config: RelayConfig): Relay {
         } catch (error) {
           if (!(error instanceof StoreUnavailableError)) throw error;
           // The SDK needs an expiry; the mark stops the request before any tool.
-          return { token: "", clientId: "", scopes: [], expiresAt: Math.floor(Date.now() / 1000) + 60, extra: { [STORE_DOWN]: true } };
+          return { token: "", clientId: "", scopes: [], expiresAt: Math.floor(Date.now() / 1000) + 60, extra: { [STORE_DOWN]: error.message || STORE_UNAVAILABLE_TEXT } };
         }
       },
     },
@@ -255,19 +255,22 @@ export function createRelay(config: RelayConfig): Relay {
    * shows it). The requests that need no store (initialize, tools/list) go on.
    */
   const storeDown = (req: Request, res: Response, next: NextFunction) => {
-    if (!(req as Request & { auth?: { extra?: Record<string, unknown> } }).auth?.extra?.[STORE_DOWN]) return next();
+    const down = (req as Request & { auth?: { extra?: Record<string, unknown> } }).auth?.extra?.[STORE_DOWN];
+    if (!down) return next();
+    // The store's own text: "moving" while the relay moves its workflows to plugin-temporal.
+    const text = typeof down === "string" ? down : STORE_UNAVAILABLE_TEXT;
     log({ event: "mcp_store_unavailable", path: req.path });
     if (req.method !== "POST") {
-      res.status(503).set("Retry-After", "60").json({ jsonrpc: "2.0", error: { code: -32000, message: STORE_UNAVAILABLE_TEXT }, id: null });
+      res.status(503).set("Retry-After", "60").json({ jsonrpc: "2.0", error: { code: -32000, message: text }, id: null });
       return;
     }
     const answer = (message: unknown) => {
       const m = (message && typeof message === "object" ? message : {}) as { id?: unknown; method?: unknown };
       if (m.id === undefined) return null;
       if (m.method === "tools/call") {
-        return { jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: STORE_UNAVAILABLE_TEXT }], isError: true } };
+        return { jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text }], isError: true } };
       }
-      return { jsonrpc: "2.0", id: m.id, error: { code: -32000, message: STORE_UNAVAILABLE_TEXT } };
+      return { jsonrpc: "2.0", id: m.id, error: { code: -32000, message: text } };
     };
     const body = req.body as unknown;
     const messages = Array.isArray(body) ? body : [body];
