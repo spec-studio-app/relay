@@ -138,7 +138,7 @@ export async function openPluginStore(
     plugin.bundled === "temporal" && o.handoff !== false && config.temporal && config.payloadKeys
       ? { temporal: config.temporal, keys: config.payloadKeys, deployId: config.deployId, bucket: o.bucket, log: o.log, ...(o.afterMove ? { afterMove: o.afterMove } : {}) }
       : null;
-  let closedDuringMove: string[] = [];
+  let closedDuringMove: Array<{ workflowId: string; runId: string }> = [];
   if (handoff) {
     const { moveOpenWorkflows } = await import("../../handoff/run.js");
     closedDuringMove = (await moveOpenWorkflows(handoff))?.closedIds ?? [];

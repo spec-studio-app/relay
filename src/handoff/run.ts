@@ -53,7 +53,7 @@ export interface MoveResult {
   /** Specs that closed by their own rule during the move: the closed-spec records cover them. */
   closed: number;
   /** Their workflow IDs: writeClosedSpecs writes their records from the workflow itself, not from the visibility list (it can lag). */
-  closedIds: string[];
+  closedIds: Array<{ workflowId: string; runId: string }>;
 }
 
 export interface HandoffOptions {
@@ -161,15 +161,15 @@ export async function moveOpenWorkflows(o: HandoffOptions): Promise<MoveResult |
     const result: MoveResult = { specs: 0, desks: 0, configs: 0, closed: 0, closedIds: [] };
     const failed: string[] = [];
     /** A spec run that completed by its own rule (its grace period ended while the old worker ran). */
-    const closedByItself = async (w: OpenWorkflow): Promise<boolean> => {
-      if (w.kind !== "spec") return false;
+    const closedByItself = async (w: OpenWorkflow): Promise<string | null> => {
+      if (w.kind !== "spec") return null;
       // A closing spec refuses the handoff while it removes its attachments: wait for its end.
       const end = Date.now() + CLOSE_WAIT_MS;
       for (;;) {
         const latest = await data.workflow.getHandle(w.workflowId).describe().catch(() => null);
-        if (!latest || latest.type !== OLD_TYPES.spec) return false;
-        if (latest.status.name === "COMPLETED") return true;
-        if (latest.status.name !== "RUNNING" || Date.now() > end) return false;
+        if (!latest || latest.type !== OLD_TYPES.spec) return null;
+        if (latest.status.name === "COMPLETED") return latest.runId;
+        if (latest.status.name !== "RUNNING" || Date.now() > end) return null;
         await new Promise((r) => setTimeout(r, 200));
       }
     };
@@ -200,9 +200,10 @@ export async function moveOpenWorkflows(o: HandoffOptions): Promise<MoveResult |
         else result.configs++;
         o.log({ event: "handoff_moved", kind: w.kind, workflowId: w.workflowId });
       } catch (error) {
-        if (await closedByItself(w)) {
+        const closedRun = await closedByItself(w);
+        if (closedRun) {
           result.closed++;
-          result.closedIds.push(w.workflowId);
+          result.closedIds.push({ workflowId: w.workflowId, runId: closedRun });
           o.log({ event: "handoff_closed_during_move", workflowId: w.workflowId });
           return;
         }
@@ -244,7 +245,7 @@ export async function moveOpenWorkflows(o: HandoffOptions): Promise<MoveResult |
 
 /** Part 2: one time, a closed-specs document for each closed spec of the old store. Null when it was done before. */
 export async function writeClosedSpecs(
-  o: HandoffOptions & { docs: Docs; now?: () => number; closedDuringMove?: string[] },
+  o: HandoffOptions & { docs: Docs; now?: () => number; closedDuringMove?: Array<{ workflowId: string; runId: string }> },
 ): Promise<{ closedSpecs: number; skipped: number } | null> {
   const done = !!(await o.docs.get(CONFIG_COLLECTION, HANDOFF_KEY));
   const extra = o.closedDuringMove ?? [];
@@ -260,9 +261,10 @@ export async function writeClosedSpecs(
       rows.push(...(await listRaw(connection, o.temporal.namespace, query)));
     }
     // The specs that closed during this start's move: from the workflow itself, because visibility can lag.
-    for (const workflowId of extra) {
+    // By its run ID: the closed-spec record goes to the same workflow ID, so a later run of the plugin can be the newest.
+    for (const { workflowId, runId } of extra) {
       if (rows.some((e) => e.execution?.workflowId === workflowId)) continue;
-      const d = await connection.workflowService.describeWorkflowExecution({ namespace: o.temporal.namespace, execution: { workflowId } });
+      const d = await connection.workflowService.describeWorkflowExecution({ namespace: o.temporal.namespace, execution: { workflowId, runId } });
       if (d.workflowExecutionInfo) rows.push(d.workflowExecutionInfo);
     }
     for (const e of rows) {

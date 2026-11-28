@@ -318,3 +318,38 @@ test("relay-plugins-only R5: a spec that closes by its own rule during the move 
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test("relay-plugins-only R5: a spec that closed during the move gets its closed record from its workflow, also after the one-time list", { skip }, async () => {
+  const h = await harness(env!, { graceMs: 300, keysText: newKeysText() });
+  const dataDir = mkdtempSync(join(tmpdir(), "relay-handoff-"));
+  const logs: LogEntry[] = [];
+  try {
+    await h.startConfig("ABCD-EFGH");
+    const closing = specAddress(REPO, "closed-in-move");
+    await h.mirror.sync(closing, { lines: [{ line: 1, event: { kind: "status" } }], first: true, state: show("closed-in-move", { stage: "merged", status: "done" }), turn: null });
+    const id = specWorkflowId(h.deployId, closing.repoKey, "closed-in-move");
+    await eventually(async () => (await h.clients.data.workflow.getHandle(id).describe()).status.name === "COMPLETED", 20_000);
+    const runId = (await h.clients.data.workflow.getHandle(id).describe()).runId;
+    await h.close();
+    const store = await newStore(h, logs, dataDir);
+    try {
+      await store.start({ log: (e) => logs.push(e), print: () => {} });
+      // The one-time list ran and wrote relay/handoff. Remove the record, as if the list had missed this run.
+      const docs = (store as unknown as { specs: { docs: import("../src/store/plugin/docs.js").Docs } }).specs.docs;
+      await docs.remove("closed-specs", `${closing.repoKey}:closed-in-move`);
+      const { writeClosedSpecs } = await import("../src/handoff/run.js");
+      const config = loadConfig({
+        PUBLIC_URL: "https://relay.example.com", OWNER_PASSWORD_HASH: BCRYPT_FOR_CONFIG, RELAY_STORE: "temporal",
+        TEMPORAL_ADDRESS: address, PAYLOAD_KEYS: h.keysText, DEPLOY_ID: h.deployId,
+      });
+      const out = await writeClosedSpecs({ temporal: config.temporal!, keys: config.payloadKeys!, deployId: h.deployId, bucket: null, log: (e) => logs.push(e), docs, closedDuringMove: [{ workflowId: id, runId }] });
+      assert.deepEqual(out, { closedSpecs: 1, skipped: 0 });
+      const listed = await store.specs.list({ all: true });
+      assert.ok(listed.some((x) => x.slug === "closed-in-move" && !x.running));
+    } finally {
+      await store.close();
+    }
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
