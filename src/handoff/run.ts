@@ -144,6 +144,9 @@ export interface FailureDetails {
   stuck?: boolean;
 }
 
+/** From this attempt of its pending workflow task, a workflow is stuck: its task fails again and again. */
+export const STUCK_ATTEMPT = 3;
+
 /** The text in a failed update's reason when the workflow's task is in a failed state. */
 const TASK_FAILED_STATE = /Workflow Task in failed state/i;
 
@@ -165,7 +168,7 @@ export function failureDetails(
   }
   const attempt = d?.pendingWorkflowTask?.attempt;
   if (typeof attempt === "number" && attempt > 0) out.attempt = attempt;
-  if (TASK_FAILED_STATE.test(reason) || (out.attempt !== undefined && out.attempt > 1)) out.stuck = true;
+  if (out.attempt !== undefined ? out.attempt >= STUCK_ATTEMPT : TASK_FAILED_STATE.test(reason)) out.stuck = true;
   return out;
 }
 
@@ -204,6 +207,8 @@ export async function decodeMirrorMemo(e: RawExecution, keys: PayloadKeys): Prom
 export interface LatestRun {
   type: string;
   running: boolean;
+  /** The RelayDeployId search attribute of the run, when it has one. */
+  deployId?: string;
 }
 
 /** The visibility query for the open old spec and desk workflows. No RelayDeployId: its visibility records can be wrong (Loomis, relay 0.8.2). */
@@ -211,10 +216,17 @@ export const OLD_OPEN_QUERY = `ExecutionStatus = 'Running' AND WorkflowType IN (
 
 const OLD_TYPE_NAMES = new Set<string>(Object.values(OLD_TYPES));
 
-/** The kind of an old spec or desk workflow ID of this deploy, or null. */
+/**
+ * The kind of an old spec or desk workflow ID of this deploy, or null. The
+ * whole shape: a DEPLOY_ID can have a hyphen, so `desk-loomis-` alone also
+ * matches `desk-loomis-dev-<repoKey>` of the deploy `loomis-dev`.
+ */
 export function oldKindOf(workflowId: string, deployId: string): "spec" | "desk" | null {
-  if (workflowId.startsWith(`spec-${deployId}-`)) return "spec";
-  if (workflowId.startsWith(`desk-${deployId}-`)) return "desk";
+  const rest = (prefix: string) => (workflowId.startsWith(prefix) ? workflowId.slice(prefix.length) : null);
+  const spec = rest(`spec-${deployId}-`);
+  if (spec !== null && /^[0-9a-f]{12}-.+$/.test(spec)) return "spec";
+  const desk = rest(`desk-${deployId}-`);
+  if (desk !== null && /^[0-9a-f]{12}$/.test(desk)) return "desk";
   return null;
 }
 
@@ -244,6 +256,8 @@ export async function findOldWorkflows(
       out.push({ workflowId, kind });
       continue;
     }
+    // The run's own RelayDeployId, when it has one, settles an ID that could belong to two deploys.
+    if (latest?.deployId !== undefined && latest.deployId !== deployId) continue;
     if (latest && latest.running && OLD_TYPE_NAMES.has(latest.type)) out.push({ workflowId, kind });
   }
   return out;
@@ -255,7 +269,17 @@ export async function describeLatest(connection: Connection, namespace: string, 
     const d = await connection.workflowService.describeWorkflowExecution({ namespace, execution: { workflowId } });
     const info = d.workflowExecutionInfo;
     // Status 1 is RUNNING (temporal.api.enums.v1.WorkflowExecutionStatus).
-    return { type: info?.type?.name ?? "", running: info?.status === 1 };
+    const latest: LatestRun = { type: info?.type?.name ?? "", running: info?.status === 1 };
+    const sa = info?.searchAttributes?.indexedFields?.RelayDeployId;
+    if (sa?.data) {
+      try {
+        const value: unknown = JSON.parse(Buffer.from(sa.data).toString("utf8"));
+        if (typeof value === "string") latest.deployId = value;
+      } catch {
+        // Not JSON: the ID shape decides alone.
+      }
+    }
+    return latest;
   } catch (error) {
     if ((error as { code?: number }).code === 5 || /not found/i.test(String((error as Error).message))) return null;
     throw error;
@@ -371,8 +395,14 @@ export async function moveOpenWorkflows(o: HandoffOptions, expected: OpenWorkflo
               );
               break;
             } catch (error) {
-              // A task in a failed state does not recover in the move's time: another try only holds the start.
-              if (refusedByWorkflow(error) || TASK_FAILED_STATE.test(errorChain(error)) || Date.now() + pauseMs >= end) throw error;
+              if (refusedByWorkflow(error) || Date.now() + pauseMs >= end) throw error;
+              // A task in a failed state: after a few failed attempts (a replay that times out each time),
+              // another try only holds the move. After one or two (another worker took the task), the old
+              // worker can still complete the next attempt: try again.
+              if (TASK_FAILED_STATE.test(errorChain(error))) {
+                const attempt = (await describeRaw(connection, o.temporal.namespace, w.workflowId))?.pendingWorkflowTask?.attempt ?? 0;
+                if (attempt >= STUCK_ATTEMPT) throw error;
+              }
               const now = await handle.describe().catch(() => null);
               if (now && (now.type === PLUGIN_WORKFLOW_TYPE || now.status.name !== "RUNNING")) break;
               await new Promise((r) => setTimeout(r, pauseMs));

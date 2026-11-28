@@ -70,6 +70,35 @@ test("relay-stuck-desks R1.S3: another deploy's old workflows are not in the lis
   assert.deepEqual(described, [DESK]);
 });
 
+test("relay-stuck-desks R1.S3 (review): a deploy whose ID starts with this deploy's ID and a hyphen keeps its workflows", async () => {
+  // DEPLOY_ID allows hyphens: `desk-loomis-` is also the start of the deploy `loomis-dev`'s desk IDs.
+  const described: string[] = [];
+  const open = await findOldWorkflows(
+    DEPLOY,
+    async () => ["desk-loomis-dev-e208262251ae", "spec-loomis-dev-14529e68224f-x", DESK],
+    async (id) => {
+      described.push(id);
+      return { type: "deskWorkflow", running: true, deployId: DEPLOY };
+    },
+  );
+  assert.deepEqual(open, [{ workflowId: DESK, kind: "desk" }]);
+  assert.deepEqual(described, [DESK]);
+});
+
+test("relay-stuck-desks R1.S3 (review): an ID of this shape whose run says another RelayDeployId is not in the list", async () => {
+  // The deploy `loomis-0123456789ab` has spec IDs of the same shape as the deploy `loomis`.
+  const other = "spec-loomis-0123456789ab-14529e68224f-x";
+  const open = await findOldWorkflows(
+    DEPLOY,
+    async () => [other, OLD_SPEC],
+    describer({
+      [other]: { type: "specWorkflow", running: true, deployId: "loomis-0123456789ab" },
+      [OLD_SPEC]: { type: "specWorkflow", running: true, deployId: DEPLOY },
+    }),
+  );
+  assert.deepEqual(open, [{ workflowId: OLD_SPEC, kind: "spec" }]);
+});
+
 test("relay-stuck-desks edge case: a describe that fails keeps the workflow in the list", async () => {
   const open = await findOldWorkflows(DEPLOY, async () => [DESK], describer({ [DESK]: "throws" }));
   assert.deepEqual(open, [{ workflowId: DESK, kind: "desk" }]);
@@ -104,4 +133,7 @@ test("relay-stuck-desks R3: a failed move with no describe still says stuck from
   assert.deepEqual(failureDetails(null, STUCK_REASON), { stuck: true });
   assert.deepEqual(failureDetails(null, "the desk is too slow"), {});
   assert.deepEqual(failureDetails({ pendingWorkflowTask: { attempt: 1 } }, "the desk is too slow"), { attempt: 1 });
+  // Review: a task that failed once or twice (another worker took it) is not stuck.
+  assert.deepEqual(failureDetails({ pendingWorkflowTask: { attempt: 2 } }, STUCK_REASON), { attempt: 2 });
+  assert.deepEqual(failureDetails({ pendingWorkflowTask: { attempt: 3 } }, STUCK_REASON), { attempt: 3, stuck: true });
 });
