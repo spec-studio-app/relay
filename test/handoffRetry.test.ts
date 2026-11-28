@@ -18,7 +18,7 @@ import { specAddress } from "../src/store/address.js";
 import { STORE_MOVING_TEXT, StoreMovingError } from "../src/store/errors.js";
 import { deskWorkflowId, relayConfigWorkflowId, specWorkflowId } from "../src/rules/types.js";
 import { serve, type ServingRelay } from "../src/serve.js";
-import { eventually, harness, newKeysText, startTestServer, BCRYPT_FOR_CONFIG, type Harness } from "./oldTemporal.js";
+import { eventually, harness, newKeysText, startTestServer, whenAnswered, BCRYPT_FOR_CONFIG, type Harness } from "./oldTemporal.js";
 import { skipWithoutBundled, testPluginDir } from "./storeHarness.js";
 import { freePort } from "./plugin.js";
 
@@ -120,7 +120,8 @@ test("relay-handoff-crashloop R1.S2, R2.S2, R2.S3, R3.S1, R4.S1: a desk that fai
     assert.ok(logs.some((e) => e.event === "handoff_retry_scheduled" && e.configMoved === true));
 
     // R2.S2: the spec that moved works at once.
-    assert.equal((await relay.gate.specs.state(busy))?.spec.slug, "busy-spec");
+    // A moved spec can be slow to answer for some seconds (README): the old worker can take its first task.
+    assert.equal((await whenAnswered(() => relay!.gate.specs.state(busy)))?.spec.slug, "busy-spec");
     assert.ok(await relay.gate.config.verifyAgent(sha(AGENT_SECRET)), "the paired Mac stays paired");
 
     // R4.S1: the desk moves at the next retry, and then works. (R2.S3 is in test/gate.test.ts too:

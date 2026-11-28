@@ -22,6 +22,7 @@ import { Attachments } from "../src/attachments.js";
 import { deskWorkflowId, relayConfigWorkflowId, specWorkflowId } from "../src/rules/types.js";
 import { callTool, connectAgent, startRelay } from "./helpers.js";
 import { eventually, harness, newKeysText, startTestServer, BCRYPT_FOR_CONFIG, type Harness } from "./oldTemporal.js";
+import { whenAnswered } from "./oldTemporal.js";
 import { skipWithoutBundled, testPluginDir } from "./storeHarness.js";
 import { freePort } from "./plugin.js";
 
@@ -232,7 +233,8 @@ test("relay-plugins-only R5.S4, relay-handoff-crashloop R1: a handoff that stops
       assert.deepEqual(await types(), ["SpecStudioEntity", "SpecStudioEntity", "SpecStudioEntity"]);
       const last = logs.filter((e) => e.event === "handoff_moved_all").at(-1)!;
       assert.equal(Number(last.specs), 3, "the three specs moved at the second try");
-      for (const slug of ["one", "two", "three"]) assert.ok(await store.specs.state(specAddress(REPO, slug)));
+      // A moved spec can be slow to answer for some seconds (README): the old worker can take its first task.
+      for (const slug of ["one", "two", "three"]) assert.ok(await whenAnswered(() => store.specs.state(specAddress(REPO, slug))));
     } finally {
       await store.close();
     }

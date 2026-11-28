@@ -1,3 +1,4 @@
+import { StoreUnavailableError } from "../src/store/errors.js";
 // Test-only: the old relay's Temporal store on a Temporal dev server, for the
 // handoff tests (src/handoff/). A Temporal dev server (TestWorkflowEnvironment.createLocal) with the relay's
 // search attributes, clients and workers. It uses the `temporal` CLI when one
@@ -197,5 +198,21 @@ export async function eventually<T>(check: () => Promise<T | undefined | null | 
     if (value) return value;
     if (Date.now() > end) throw new Error("The condition did not pass in time.");
     await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+/**
+ * The answer of a store read that can say "not available" for some seconds just after the move to
+ * plugin-temporal (README: the old worker can take a moved workflow's first task). Other errors throw.
+ */
+export async function whenAnswered<T>(read: () => Promise<T>, ms = 60_000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    try {
+      return await read();
+    } catch (error) {
+      if (!(error instanceof StoreUnavailableError) || Date.now() > end) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
   }
 }

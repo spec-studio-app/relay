@@ -143,9 +143,9 @@ export interface FailureDetails {
   /** The workflow task is in a failed state: Temporal refuses every update until a task completes. */
   stuck?: boolean;
   /**
-   * Temporal reports that the workflow's task timed out: the old worker's replay does not end in the
-   * task timeout (a large history and too little CPU). Another try does not help; more CPU or a
-   * terminate and rebuild does (README). A task that another worker failed reports WorkflowTaskFailed.
+   * Temporal reports a timeout for the last failed task of the workflow (TemporalReportedProblems):
+   * the old worker's replay did not end in the task timeout. Information for the owner: the value
+   * can be from an earlier attempt than the one that refused this update.
    */
   replayTimedOut?: boolean;
 }
@@ -193,6 +193,9 @@ function refusedByWorkflow(error: unknown): boolean {
   const e = error as { name?: string; cause?: { name?: string } };
   return e?.name === "WorkflowUpdateFailedError" && e.cause?.name === "ApplicationFailure";
 }
+
+/** How long the relay sends the update again while Temporal refuses it for a task in a failed state. */
+export const FAILED_STATE_RETRY_MS = 15_000;
 
 /** The pauses between two tries of the `handoff` update. */
 const UPDATE_RETRY_FIRST_MS = 500;
@@ -393,6 +396,7 @@ export async function moveOpenWorkflows(o: HandoffOptions, expected: OpenWorkflo
           if (tries >= 3) throw new Error("the workflow did not continue as the plugin's type");
           // Another worker on the task queue (the plugin's, during a retry) can take the update's
           // workflow task and fail it: send the update again until the move's time ends.
+          let failedStateSince: number | undefined;
           for (let pauseMs = UPDATE_RETRY_FIRST_MS; ; pauseMs = Math.min(UPDATE_RETRY_MAX_MS, pauseMs * 2)) {
             try {
               await withLimit(
@@ -403,12 +407,13 @@ export async function moveOpenWorkflows(o: HandoffOptions, expected: OpenWorkflo
               break;
             } catch (error) {
               if (refusedByWorkflow(error) || Date.now() + pauseMs >= end) throw error;
-              // A task in a failed state. When the old worker's replay times out, another try only holds
-              // the move. When another worker failed the task (it does not have the old type), the old
-              // worker can still complete a later attempt: try again until the move's time ends.
+              // A task in a failed state: another worker failed it (it does not have the old type), or the
+              // old worker's replay timed out. The search attributes cannot tell which for this attempt
+              // (TemporalReportedProblems keeps an earlier failure), so try again for a short time only:
+              // the old worker can complete an early attempt, and a stuck workflow holds the move little.
               if (TASK_FAILED_STATE.test(errorChain(error))) {
-                const d = await describeRaw(connection, o.temporal.namespace, w.workflowId);
-                if (failureDetails(d, errorChain(error)).replayTimedOut) throw error;
+                failedStateSince ??= Date.now();
+                if (Date.now() + pauseMs - failedStateSince >= FAILED_STATE_RETRY_MS) throw error;
               }
               const now = await handle.describe().catch(() => null);
               if (now && (now.type === PLUGIN_WORKFLOW_TYPE || now.status.name !== "RUNNING")) break;
