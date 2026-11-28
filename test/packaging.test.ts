@@ -47,7 +47,8 @@ test("relay-plugins-only R7.S1, R7.S2: the README starts on plugin-json, describ
   assert.match(upgrade, /keep the same settings/);
   assert.match(upgrade, /backup-relay-json-/);
   assert.match(upgrade, /handoff/);
-  assert.match(upgrade, /The old worker and the plugin never run on one task queue at the same time/);
+  assert.match(upgrade, /Until the relay-config workflow moved, the old worker and the plugin never run on one task queue at the same time/);
+  assert.match(upgrade, /The port opens before the move/);
   // The README names the pinned plugin-json version.
   const pin = readFileSync(`${root}plugins.pin`, "utf8");
   const version = /\[plugin-json\][^[]*?version=([0-9.]+)/.exec(pin)![1];
