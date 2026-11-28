@@ -15,14 +15,14 @@ test("the dev compose profile publishes the Temporal Web UI on loopback only", (
   assert.deepEqual(ports, ["127.0.0.1:8233:8233"]);
 });
 
-test("relay-plugins-only: the package and the Helm chart say relay version 0.8.1", () => {
+test("relay-plugins-only: the package and the Helm chart say relay version 0.8.2", () => {
   const pkg = JSON.parse(readFileSync(`${root}package.json`, "utf8")) as { version: string };
   const lock = JSON.parse(readFileSync(`${root}package-lock.json`, "utf8")) as { version: string };
   const chart = readFileSync(`${root}chart/relay/Chart.yaml`, "utf8");
-  assert.equal(pkg.version, "0.8.1");
-  assert.equal(lock.version, "0.8.1");
-  assert.match(chart, /^version: 0\.8\.1$/m);
-  assert.match(chart, /^appVersion: "0\.8\.1"$/m);
+  assert.equal(pkg.version, "0.8.2");
+  assert.equal(lock.version, "0.8.2");
+  assert.match(chart, /^version: 0\.8\.2$/m);
+  assert.match(chart, /^appVersion: "0\.8\.2"$/m);
 });
 
 test("pluggable-relay-store R5.S3: Compose runs the JSON store with a volume, and Temporal only in the dev profile", () => {
