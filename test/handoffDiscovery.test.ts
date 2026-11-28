@@ -126,6 +126,7 @@ test("relay-stuck-desks R3.S1: a desk whose workflow task times out: the problem
     problems: "category=WorkflowTaskTimedOut, cause=WorkflowTaskTimedOutCauseStartToClose",
     attempt: 18,
     stuck: true,
+    replayTimedOut: true,
   });
 });
 
@@ -133,7 +134,17 @@ test("relay-stuck-desks R3: a failed move with no describe still says stuck from
   assert.deepEqual(failureDetails(null, STUCK_REASON), { stuck: true });
   assert.deepEqual(failureDetails(null, "the desk is too slow"), {});
   assert.deepEqual(failureDetails({ pendingWorkflowTask: { attempt: 1 } }, "the desk is too slow"), { attempt: 1 });
-  // Review: a task that failed once or twice (another worker took it) is not stuck.
-  assert.deepEqual(failureDetails({ pendingWorkflowTask: { attempt: 2 } }, STUCK_REASON), { attempt: 2 });
-  assert.deepEqual(failureDetails({ pendingWorkflowTask: { attempt: 3 } }, STUCK_REASON), { attempt: 3, stuck: true });
+  // Review: stuck follows the reason at any attempt; only a timed-out task says replayTimedOut.
+  assert.deepEqual(failureDetails({ pendingWorkflowTask: { attempt: 2 } }, STUCK_REASON), { attempt: 2, stuck: true });
+  const failedByOther = {
+    workflowExecutionInfo: {
+      searchAttributes: {
+        indexedFields: { TemporalReportedProblems: { data: Buffer.from(JSON.stringify(["category=WorkflowTaskFailed", "cause=WorkflowTaskFailedCauseWorkflowWorkerUnhandledFailure"])) } },
+      },
+    },
+    pendingWorkflowTask: { attempt: 5 },
+  };
+  const other = failureDetails(failedByOther, STUCK_REASON);
+  assert.equal(other.stuck, true);
+  assert.equal(other.replayTimedOut, undefined, "another worker's failure: the relay tries the update again");
 });
