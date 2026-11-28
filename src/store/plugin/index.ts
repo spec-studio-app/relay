@@ -201,10 +201,8 @@ export async function openPluginStore(
         o.moving?.(pending.map((w) => w.workflowId));
         tryAgain = pending.some((w) => w.kind === "config");
       } catch (error) {
-        // The first try cannot reach Temporal: most likely a setting (TEMPORAL_ADDRESS, TLS, auth,
-        // namespace). It stops the start with the owner's message, as before 0.8.1. A later error
-        // (Temporal went away during the move) waits and tries again.
-        if (attempt === 0 && error instanceof StartupError) throw error;
+        // Also at the first try: a wrong setting and a short Temporal outage look the same here,
+        // and an exit would bring back the restart loop. The log has the reason at each try.
         o.log({ event: "handoff_retry_failed", reason: errorChain(error) });
         tryAgain = true;
       }
