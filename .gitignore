@@ -1,3 +1,4 @@
 node_modules/
 dist/
 .plugins/
+workflow-bundle-*.js

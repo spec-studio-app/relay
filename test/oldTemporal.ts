@@ -52,11 +52,11 @@ function cliPath(): string | undefined {
   return candidates.find((p): p is string => !!p && existsSync(p));
 }
 
-export async function startTestServer(): Promise<TestWorkflowEnvironment> {
+export async function startTestServer(port?: number): Promise<TestWorkflowEnvironment> {
   const path = cliPath();
-  const env = await TestWorkflowEnvironment.createLocal(
-    path ? { server: { executable: { type: "existing-path", path } } } : {},
-  );
+  const env = await TestWorkflowEnvironment.createLocal({
+    server: { ...(path ? { executable: { type: "existing-path" as const, path } } : {}), ...(port ? { port } : {}) },
+  });
   await temporalAdmin(env.connection).addSearchAttributes("default", REQUIRED_SEARCH_ATTRIBUTES);
   return env;
 }
