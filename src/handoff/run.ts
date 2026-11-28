@@ -33,6 +33,8 @@ export const OLD_TYPES = { spec: "specWorkflow", desk: "deskWorkflow", config: "
 export const HANDOFF_KEY = "handoff";
 /** How long the relay waits for one workflow to continue as new. */
 const MOVE_TIMEOUT_MS = 60_000;
+/** How many workflows move at the same time. */
+const MOVE_PARALLEL = 32;
 
 export const TEMPORAL_UNREACHABLE =
   "The relay cannot reach Temporal for the move from its old Temporal store. Check TEMPORAL_ADDRESS and the Temporal auth settings (TEMPORAL_AUTH, TEMPORAL_API_KEY, TEMPORAL_TLS_CERT, TEMPORAL_TLS_KEY).";
@@ -129,7 +131,7 @@ export async function moveOpenWorkflows(o: HandoffOptions): Promise<MoveResult |
     o.log({ event: "handoff_started", workflows: open.length });
 
     // The old workflow code and its worker load only now.
-    const [{ connectNative }, { createWorkers }, { createActivities }, { handoffUpdate }, { boundFor }] = await Promise.all([
+    const [{ connectNative }, { createWorkers }, { createActivities }, { handoffUpdate, PLUGIN_WORKFLOW_TYPE }, { boundFor }] = await Promise.all([
       import("./connection.js"),
       import("./worker.js"),
       import("../activities.js"),
@@ -152,31 +154,50 @@ export async function moveOpenWorkflows(o: HandoffOptions): Promise<MoveResult |
     const running = workers.run();
     const result: MoveResult = { specs: 0, desks: 0, configs: 0 };
     const failed: string[] = [];
-    try {
-      for (const w of open) {
-        const client = w.kind === "config" ? config : data;
-        try {
-          const handle = client.workflow.getHandle(w.workflowId);
-          const runId = (await handle.describe()).runId;
+    const moveOne = async (w: OpenWorkflow): Promise<void> => {
+      const client = w.kind === "config" ? config : data;
+      try {
+        const handle = client.workflow.getHandle(w.workflowId);
+        const end = Date.now() + MOVE_TIMEOUT_MS;
+        // A run can continue as new into its old type (its update limit) at the moment of the
+        // handoff: then the new run gets the handoff too. The move ends when the newest run
+        // is the plugin's type.
+        for (let tries = 0; ; tries++) {
+          const latest = await handle.describe();
+          if (latest.type === PLUGIN_WORKFLOW_TYPE) break;
+          if (latest.status.name !== "RUNNING") throw new Error(`the run ended as ${latest.status.name}`);
+          if (tries >= 3) throw new Error("the workflow did not continue as the plugin's type");
           await handle.executeUpdate(handoffUpdate, { args: [boundFor(w.workflowId)] });
-          const end = Date.now() + MOVE_TIMEOUT_MS;
           for (;;) {
-            const status = (await client.workflow.getHandle(w.workflowId, runId).describe()).status.name;
+            const status = (await client.workflow.getHandle(w.workflowId, latest.runId).describe()).status.name;
             if (status === "CONTINUED_AS_NEW") break;
             if (status !== "RUNNING") throw new Error(`the run ended as ${status}`);
             if (Date.now() > end) throw new Error("the run did not continue as new in time");
             await new Promise((r) => setTimeout(r, 100));
           }
-          if (w.kind === "spec") result.specs++;
-          else if (w.kind === "desk") result.desks++;
-          else result.configs++;
-          o.log({ event: "handoff_moved", kind: w.kind, workflowId: w.workflowId });
-        } catch (error) {
-          // The reason has no payload: update and describe errors hold only Temporal's text.
-          failed.push(w.workflowId);
-          o.log({ event: "handoff_failed", kind: w.kind, workflowId: w.workflowId, reason: (error as Error).message });
         }
-        await o.afterMove?.(w);
+        if (w.kind === "spec") result.specs++;
+        else if (w.kind === "desk") result.desks++;
+        else result.configs++;
+        o.log({ event: "handoff_moved", kind: w.kind, workflowId: w.workflowId });
+      } catch (error) {
+        // The reason has no payload: update and describe errors hold only Temporal's text.
+        failed.push(w.workflowId);
+        o.log({ event: "handoff_failed", kind: w.kind, workflowId: w.workflowId, reason: (error as Error).message });
+      }
+    };
+    try {
+      if (o.afterMove) {
+        // Tests: one at a time, so a test can stop the move after a given workflow.
+        for (const w of open) {
+          await moveOne(w);
+          await o.afterMove(w);
+        }
+      } else {
+        // All at once, in groups: the old worker also takes the first task of each moved run
+        // (the plugin's type) and fails it, and Temporal then retries that task with a growing
+        // delay. The shorter the old worker runs, the sooner plugin-temporal takes the moved runs.
+        for (let i = 0; i < open.length; i += MOVE_PARALLEL) await Promise.all(open.slice(i, i + MOVE_PARALLEL).map(moveOne));
       }
     } finally {
       // The old worker stops before the plugin starts its own on the same task queues.
@@ -214,9 +235,13 @@ export async function writeClosedSpecs(o: HandoffOptions & { docs: Docs; now?: (
       const prefix = `spec-${o.deployId}-`;
       const match = workflowId.startsWith(prefix) ? /^([0-9a-f]{12})-(.+)$/.exec(workflowId.slice(prefix.length)) : null;
       if (!memo || !match) {
-        // A memo that no key decrypts (an old key that is gone), or an ID of another form.
+        const reason = !match
+          ? "The workflow ID does not have the form spec-<deployId>-<repoKey>-<slug>."
+          : e.memo?.fields?.mirror
+            ? "No key of PAYLOAD_KEYS decrypts its memo: the key that encrypted it is gone."
+            : "The run has no memo.";
         skipped++;
-        o.log({ event: "handoff_closed_skipped", workflowId });
+        o.log({ event: "handoff_closed_skipped", workflowId, reason });
         continue;
       }
       const doc = closedDocument({ repoKey: match[1], slug: match[2], closedAt, memo }, o.deployId);

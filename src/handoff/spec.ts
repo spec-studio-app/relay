@@ -191,6 +191,11 @@ export async function specWorkflow(input: SpecWorkflowState): Promise<void> {
       return;
     }
     await condition(allHandlersFinished);
+    // A handoff that came while the run waited for its handlers: continue into the plugin, not the old type.
+    if (handoff) {
+      closing = true;
+      await continueIntoPlugin(workflowInfo().workflowId, specDocuments(s));
+    }
     await continueAsNew<typeof specWorkflow>(s);
   }
 }

@@ -137,6 +137,8 @@ test("relay-plugins-only R5.S1, R5.S2, R5.S3, R5.S5, R6.S2: the handoff moves th
     const s = store;
     const t = await startRelay({
       testAgentPaired: false,
+      // The moved runs can take a few seconds to answer the plugin's list: scan again soon.
+      pendingScanMs: 500,
       agentBackend: storeAgentBackend({ specs: s.specs, desks: s.desks, config: s.config, attachments, identity: () => s.identity() }),
       offline: new OfflineTools({ specs: s.specs, desks: s.desks, config: s.config }),
       oauthStore: storeOAuthStore(s.config),
