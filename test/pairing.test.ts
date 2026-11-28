@@ -4,6 +4,12 @@ type TestWorkflowEnvironment = { teardown(): Promise<void> };
 import { harness, startTestServer } from "./storeHarness.js";
 import { AGENT_SECRET, callTool, connectAgent, rejectedStatus, signIn, sleep } from "./helpers.js";
 import { newPairCodeIn } from "../src/startupCommon.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pairCodeHash } from "../src/pairing.js";
+import { openBundledJson, skipWithoutBundled } from "./storeHarness.js";
+
 import { RELAY_VERSION } from "../src/version.js";
 import { PairLimit } from "../src/server.js";
 import { relayConfigWorkflowId } from "../src/rules/types.js";
@@ -125,6 +131,21 @@ test("R9.S3: after unpair the relay refuses the old secret with 401 and closes i
   } finally {
     await t.close();
     await h.close();
+  }
+});
+
+test("relay-plugins-only: relay pair-code from a second plugin-json process works next to the running relay", { skip: skipWithoutBundled() }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "relay-pair-json-"));
+  const running = await openBundledJson(dir);
+  try {
+    await running.start({ log: () => {}, print: () => {} });
+    const second = await openBundledJson(dir);
+    const code = await newPairCodeIn(second.config);
+    await second.close();
+    assert.equal(await running.config.pairCodeValid(pairCodeHash(code)), true);
+  } finally {
+    await running.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

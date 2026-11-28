@@ -203,14 +203,14 @@ It works once, for 24 hours. On the Mac, run:
   studio agent pair wss://relay.example.com/agent K7QM-2XRD-9VHP
 ```
 
-Enter the relay URL and the code in Spec Studio > Settings (⌘,) > Remote Relay, or run the `studio agent pair` command. The code works once. For a new code, run `relay pair-code` where the relay runs (with plugin-json, on the same data folder, with the relay stopped):
+Enter the relay URL and the code in Spec Studio > Settings (⌘,) > Remote Relay, or run the `studio agent pair` command. The code works once. For a new code, run `relay pair-code` where the relay runs, with the same settings (with plugin-json, on the same data folder). The relay can keep running:
 
 ```sh
 docker compose exec relay relay pair-code
 kubectl exec deploy/relay -- relay pair-code
 ```
 
-With a plugin from `RELAY_PLUGIN` that locks its storage, the command cannot run next to the relay (see [A store plugin](#a-store-plugin)). Stop the relay, run the command in a new container with the same settings, and start the relay again:
+With a plugin from `RELAY_PLUGIN` that locks its storage, the command cannot run next to the relay (see [Another plugin](#another-plugin)). Stop the relay, run the command in a new container with the same settings, and start the relay again:
 
 ```sh
 docker compose stop relay
@@ -336,8 +336,8 @@ plugin-temporal keeps one workflow for each spec (`spec-<deployId>-<repoKey>-<sl
 ```
 relay [serve]     Run the relay.
 relay pair-code   Make a new pairing code. The old code stops working. Use the same
-                  settings as the relay. With plugin-json, stop the relay first: the
-                  running relay's plugin-json holds the data folder.
+                  settings as the relay. The relay can keep running, except with a
+                  RELAY_PLUGIN plugin that locks its storage.
 relay keys        Print a new PAYLOAD_KEYS value (plugin-temporal).
 relay password-hash
                   Read the owner password on stdin and print its bcrypt hash.
