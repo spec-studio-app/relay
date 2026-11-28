@@ -9,7 +9,7 @@ import { ConfigError, loadConfig } from "./config.js";
 import { StartupError, newPairCodeIn, pairingText } from "./startupCommon.js";
 import { serve } from "./serve.js";
 import { openStore } from "./store/index.js";
-import { ConfigMissingError } from "./store/json/jsonConfigStore.js";
+import { PluginConfigMissingError } from "./store/plugin/pluginConfigStore.js";
 import { consoleLogger } from "./log.js";
 
 const USAGE = `Usage:
@@ -28,15 +28,15 @@ function fail(error: unknown): never {
 
 async function pairCode(): Promise<void> {
   const config = loadConfig(process.env);
-  // The JSON store writes the config file under its lock; the Temporal store
-  // sends an update that the running relay's worker applies; the plugin store
-  // does a read, apply, write with the read version.
+  // The plugin store does a read, apply, write with the read version. A second
+  // plugin-temporal process is safe (Temporal applies each write); a second
+  // process of another stdio plugin (plugin-json) may not be.
   const stdioHint =
     "A plugin whose storage the running relay holds cannot take a second process: stop the relay, run the command, and start the relay again, or run the plugin as a sidecar (RELAY_PLUGIN_URL).";
-  const stdioPlugin = config.store === "plugin" && config.plugin?.transport === "stdio";
+  const stdioPlugin = config.plugin.transport === "stdio" && config.plugin.bundled !== "temporal";
   let store: Awaited<ReturnType<typeof openStore>>;
   try {
-    store = await openStore(config, { bucket: null, log: consoleLogger, worker: false });
+    store = await openStore(config, { bucket: null, log: consoleLogger, handoff: false });
   } catch (error) {
     // A stdio plugin that the relay holds fails at its start, here.
     if (stdioPlugin && error instanceof StartupError) throw new StartupError(`${error.message} ${stdioHint}`);
@@ -47,10 +47,10 @@ async function pairCode(): Promise<void> {
     code = await newPairCodeIn(store.config);
   } catch (error) {
     void store.close().catch(() => undefined);
-    if (error instanceof ConfigMissingError) throw new StartupError(error.message);
+    if (error instanceof PluginConfigMissingError) throw new StartupError(error.message);
     throw new StartupError(
-      config.store === "json"
-        ? "The relay cannot make a pairing code. Run the command with the same RELAY_DATA_DIR as the relay, then try again."
+      config.plugin.bundled === "json"
+        ? `The relay cannot make a pairing code. Run the command with the same RELAY_DATA_DIR as the relay, then try again. ${stdioHint}`
         : stdioPlugin
           ? `The relay cannot make a pairing code. Run the command with the same RELAY_PLUGIN settings as the relay. ${stdioHint}`
           : "The relay cannot make a pairing code. Check that the relay runs with the same settings, then try again.",

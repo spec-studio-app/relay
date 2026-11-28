@@ -29,7 +29,7 @@ export async function serve(config: Config, log: Logger = consoleLogger, print =
     extraRedirectUris: config.extraRedirectUris,
     log,
     mcpBodyLimit: mcpBodyLimit(config.attachmentMaxBytes),
-    // The codec endpoints decode Temporal payloads: only the Temporal store has them.
+    // The codec endpoints decode Temporal payloads: only RELAY_STORE=temporal (plugin-temporal) has them.
     codecDataKeys: store.codecDataKeys,
     uiOrigin: config.uiOrigin,
     agentBackend: storeAgentBackend({

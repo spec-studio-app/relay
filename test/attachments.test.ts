@@ -1,10 +1,10 @@
 import { after, before, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import type { TestWorkflowEnvironment } from "@temporalio/testing";
-import { harness, startTestServer } from "./temporal.js";
+type TestWorkflowEnvironment = { teardown(): Promise<void> };
+import { harness, startTestServer } from "./storeHarness.js";
 import { AGENT_SECRET, callTool, connectAgent, signIn } from "./helpers.js";
-import { repoKeyOf, specAddress } from "../src/mirror.js";
+import { repoKeyOf, specAddress } from "../src/store/address.js";
 import { attachmentPrefix } from "../src/activities.js";
 
 let env: TestWorkflowEnvironment;

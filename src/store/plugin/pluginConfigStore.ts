@@ -5,7 +5,6 @@
 import * as rules from "../../rules/configRules.js";
 import type { TokenPair } from "../../rules/configRules.js";
 import { initialRelayConfigState, type RelayConfigState, type StoredClient, type StoredToken } from "../../rules/types.js";
-import { ConfigMissingError } from "../json/jsonConfigStore.js";
 import type { RelayConfigStore } from "../types.js";
 import { OTHER_DEPLOY_TEXT, type Docs } from "./docs.js";
 import { StoreRefusedError } from "../errors.js";
@@ -15,7 +14,7 @@ import { CONFIG_COLLECTION, CONFIG_KEY, configAttributes, type ConfigDoc } from 
 
 
 /** A change before the relay made its config: the relay never started on this storage. */
-export class PluginConfigMissingError extends ConfigMissingError {
+export class PluginConfigMissingError extends Error {
   constructor() {
     super();
     this.message = "The plugin has no relay config. Start the relay with the same plugin settings first, then try again.";

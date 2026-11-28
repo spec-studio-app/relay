@@ -2,7 +2,7 @@
 // spec-studio-app/plugin-sdk). The relay starts the plugin as a child process
 // (RELAY_PLUGIN) or calls a sidecar over HTTP (RELAY_PLUGIN_URL). The relay
 // keeps every rule; the plugin only stores.
-import type { Config, PluginSettings } from "../../config.js";
+import type { Config, PayloadKey, PluginSettings } from "../../config.js";
 import type { Bucket } from "../../bucket.js";
 import type { Logger } from "../../log.js";
 import { createActivities } from "../../activities.js";
@@ -28,6 +28,8 @@ export interface PluginStoreOptions {
   graceMs?: number;
   /** The restart backoff of a stdio plugin (tests set less). */
   restart?: { minMs?: number; maxMs?: number };
+  /** The data keys for the codec endpoints (RELAY_STORE=temporal: plugin-temporal uses the same codec). */
+  codecDataKeys?: PayloadKey[];
 }
 
 export interface PluginRelayStore extends RelayStore {
@@ -145,6 +147,7 @@ export async function openPluginStore(
   return {
     kind: "plugin",
     client,
+    ...(o.codecDataKeys ? { codecDataKeys: o.codecDataKeys } : {}),
     plugin,
     specs,
     desks,

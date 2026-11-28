@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -276,4 +276,24 @@ test("relay-plugins-only R1: a release refuses a ref pin", () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("relay-plugins-only R3.S1: the built-in stores are gone, and only src/handoff/ holds Temporal workflows or a worker", () => {
+  for (const gone of ["src/store/json", "src/store/temporal.ts", "src/mirror.ts", "src/deskMirror.ts", "src/configStore.ts", "src/startup.ts", "src/worker.ts", "src/workflows"]) {
+    assert.equal(existsSync(`${root}${gone}`), false, `${gone} must not exist`);
+  }
+  const offenders: string[] = [];
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir)) {
+      const path = join(dir, name);
+      if (statSync(path).isDirectory()) {
+        if (path === join(root, "src", "handoff")) continue;
+        walk(path);
+      } else if (name.endsWith(".ts") && /@temporalio\/(worker|workflow)/.test(readFileSync(path, "utf8"))) {
+        offenders.push(path.slice(root.length));
+      }
+    }
+  };
+  walk(join(root, "src"));
+  assert.deepEqual(offenders, []);
 });

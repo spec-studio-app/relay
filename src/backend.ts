@@ -1,7 +1,7 @@
 // What the agent hub needs from the store. The hub's tests without a store give
 // no backend: the hub then speaks wire version 1 only.
 import type { Attachments, UploadUrlAnswer } from "./attachments.js";
-import type { SyncInput, SyncResult } from "./workflows/spec.js";
+import type { SyncInput, SyncResult } from "./rules/specRules.js";
 import type { StoreIdentity, StoreSyncInput } from "./store/types.js";
 import type { DeskSyncLine, DeskSyncResult } from "./rules/deskRules.js";
 import type { DeskAddress, DeskMessage, DeskReport, Message, SpecAddress, Turn } from "./rules/types.js";

@@ -11,7 +11,6 @@ import { Attachments } from "../src/attachments.js";
 import { MemoryBucket } from "../src/bucket.js";
 import { repoKeyOf } from "../src/store/address.js";
 import { storeAgentBackend } from "../src/store/adapters.js";
-import { openJsonStore } from "../src/store/json/index.js";
 import { openPluginStore, type PluginRelayStore } from "../src/store/plugin/index.js";
 import { ACTIVITY_EVENT, APP_SPECS, FIRST_SYNC_TAIL, NOT_UPLOADED_TEXT, firstSyncLines, specKey, specStream } from "../src/store/plugin/pluginSpecStore.js";
 import type { RelayStore } from "../src/store/types.js";
@@ -248,32 +247,6 @@ test("R10.S2: a plugin with no storeId: no store in the welcome, and a linesInSt
   }
 });
 
-test("R10.S2: the JSON store: no store in the welcome, a linesInStore frame is refused, and a normal sync works", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "relay-lines-json-"));
-  const store = openJsonStore({ dataDir: dir, deployId: "default", publicUrl: "https://relay.example.com" }, { bucket: null, log: () => {} });
-  await store.start({ log: () => {}, print: () => {} });
-  const t = await relayOn(store);
-  try {
-    const agent = await connectAgent(t.base, AGENT_SECRET, HELLO);
-    const welcome = await agent.next("welcome");
-    assert.equal("store" in welcome, false);
-    const spec = address("json");
-    agent.send({ type: "sync", spec, linesInStore: true, first: true });
-    const refused = await agent.next("synced");
-    assert.match(refused.error, /Send the sync frame with its lines/);
-
-    agent.send({ type: "sync", spec, first: true, lines: [{ line: 1, event: { kind: "created" } }], state: appState("json"), turn: null });
-    const synced = await agent.next("synced");
-    assert.deepEqual(synced, { type: "synced", spec: { repoKey: spec.repoKey, slug: "json" }, line: 1 });
-    assert.equal((await store.specs.state(spec))?.line, 1);
-    await sleep(50);
-    await agent.close();
-  } finally {
-    await t.close();
-    await store.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
 
 test("T41: on a shared store, the close of a spec synced with normal frames keeps the Mac's activity stream", async () => {
   const store = await openShared(undefined, { graceMs: 300 });

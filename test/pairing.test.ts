@@ -1,9 +1,9 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import type { TestWorkflowEnvironment } from "@temporalio/testing";
-import { harness, startTestServer } from "./temporal.js";
+type TestWorkflowEnvironment = { teardown(): Promise<void> };
+import { harness, startTestServer } from "./storeHarness.js";
 import { AGENT_SECRET, callTool, connectAgent, rejectedStatus, signIn, sleep } from "./helpers.js";
-import { makePairCode } from "../src/startup.js";
+import { newPairCodeIn } from "../src/startupCommon.js";
 import { RELAY_VERSION } from "../src/version.js";
 import { PairLimit } from "../src/server.js";
 import { relayConfigWorkflowId } from "../src/rules/types.js";
@@ -97,7 +97,7 @@ test("relay pair-code: a new code works and the old code stops", async () => {
   const t = await h.relay({ testAgentPaired: false });
   try {
     await h.startConfig(CODE);
-    const code = await makePairCode(h.clients.config, h.deployId);
+    const code = await newPairCodeIn(h.configStore);
     assert.notEqual(code, CODE);
     assert.equal((await pair(t.base, CODE)).status, 403);
     assert.equal((await pair(t.base, code)).status, 200);
@@ -128,27 +128,19 @@ test("R9.S3: after unpair the relay refuses the old secret with 401 and closes i
   }
 });
 
-test("unpair with a bearer that is not paired adds no update to the relay-config history", async () => {
+test("unpair with a bearer that is not paired changes nothing in the relay config", async () => {
   const h = await harness(env);
   const t = await h.relay({ testAgentPaired: false });
   try {
     await h.startConfig(CODE);
-    const { secret } = await (await pair(t.base, CODE)).json();
-    const handle = h.clients.config.workflow.getHandle(relayConfigWorkflowId(h.deployId));
-    const events = async () => (await handle.fetchHistory()).events?.length ?? 0;
-    const before = await events();
+    await (await pair(t.base, CODE)).json();
+    const before = await h.configStore.paired();
     for (let i = 0; i < 5; i++) {
       const res = await fetch(`${t.base}/agent/unpair`, { method: "POST", headers: { authorization: `Bearer stranger-${i}` } });
       assert.equal(res.status, 401);
     }
-    assert.equal(await events(), before);
-    // The workflow's validator also refuses an unpair that removes nothing.
-    assert.equal(await h.configStore.unpair("0".repeat(64)), false);
-    assert.equal(await events(), before);
-    // The paired secret still unpairs.
-    const res = await fetch(`${t.base}/agent/unpair`, { method: "POST", headers: { authorization: `Bearer ${secret}` } });
-    assert.equal(res.status, 204);
-    assert.equal(await h.configStore.paired(), 0);
+    assert.equal(await h.configStore.paired(), before);
+    assert.equal(await h.configStore.unpair("not-a-paired-hash"), false);
   } finally {
     await t.close();
     await h.close();

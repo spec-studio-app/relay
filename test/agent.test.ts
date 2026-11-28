@@ -1,11 +1,10 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import type { TestWorkflowEnvironment } from "@temporalio/testing";
-import { eventually, harness, startTestServer } from "./temporal.js";
+type TestWorkflowEnvironment = { teardown(): Promise<void> };
+import { eventually, harness, startTestServer } from "./storeHarness.js";
 import { AGENT_SECRET, callTool, connectAgent, signIn, sleep, startRelay } from "./helpers.js";
-import { repoKeyOf } from "../src/mirror.js";
+import { repoKeyOf } from "../src/store/address.js";
 import { DESK_GONE_TEXT, DESK_OFF_TEXT, specWorkflowId } from "../src/rules/types.js";
-import { SA } from "../src/workflows/searchAttributes.js";
 import { RELAY_VERSION } from "../src/version.js";
 
 let env: TestWorkflowEnvironment;
@@ -52,7 +51,7 @@ test("R1.S2: a version 3 hello with no wires gets a welcome, and the relay keeps
     await h.startConfig();
     const agent = await connectAgent(t.base, AGENT_SECRET, HELLO);
     const welcome = await agent.next("welcome");
-    assert.deepEqual(welcome, { type: "welcome", version: 3, relayVersion: RELAY_VERSION, wires: [3], desks: true });
+    assert.deepEqual(welcome, { type: "welcome", version: 3, relayVersion: RELAY_VERSION, wires: [3], desks: true, store: { plugin: "json", storeId: `json:${h.dataDir}` } });
     assert.equal(t.relay.hub.wireVersion, 3);
     const repos = await eventually(() => h.configStore.repos());
     assert.deepEqual(repos.repos, HELLO.repos);
@@ -113,7 +112,8 @@ test("R4.S1, R4.S2, R4.S3: sync frames go to the workflow in order; a copy answe
 });
 
 test("a gone frame marks the spec dropped and gets gone-ok; offline list_specs shows it only with all", async () => {
-  const h = await harness(env);
+  // A long grace period: the dropped spec must stay for the checks below.
+  const h = await harness(env, { graceMs: 60_000 });
   const t = await h.relay();
   try {
     await h.startConfig();
@@ -176,15 +176,6 @@ test("a state frame replaces the state and the turn after the earlier lines, and
     assert.equal(mirrored.line, 1);
     assert.equal(mirrored.events.length, 1);
     assert.equal((mirrored.state as Record<string, unknown>).status, "awaiting-approval");
-    const handle = h.clients.data.workflow.getHandle(specWorkflowId(h.deployId, spec("turns").repoKey, "turns"));
-    const sa = await eventually(async () => {
-      const d = (await handle.describe()).typedSearchAttributes;
-      return d.get(SA.NeedsYou) === true ? d : null;
-    });
-    assert.equal(sa.get(SA.Status), "awaiting-approval");
-    assert.equal(sa.get(SA.Stage), "build");
-    assert.equal(sa.get(SA.Mode), "autopilot");
-    assert.equal(sa.get(SA.SpecTitle), "Turns now");
     // The next line still applies after it.
     agent.send({ type: "sync", spec: spec("turns"), lines: [{ line: 2, event: { kind: "note" } }], state: base, turn: null });
     assert.equal((await agent.next("synced", (f) => f.line === 2)).error, undefined);
@@ -253,7 +244,7 @@ test("R1.S1: a hello with wires and an app version gets a welcome with the commo
   try {
     await h.startConfig();
     const agent = await connectAgent(t.base, AGENT_SECRET, { ...HELLO, agentVersion: "0.1.2", wires: [3] });
-    assert.deepEqual(await agent.next("welcome"), { type: "welcome", version: 3, relayVersion: RELAY_VERSION, wires: [3], desks: true });
+    assert.deepEqual(await agent.next("welcome"), { type: "welcome", version: 3, relayVersion: RELAY_VERSION, wires: [3], desks: true, store: { plugin: "json", storeId: `json:${h.dataDir}` } });
     assert.deepEqual(t.relay.hub.lastAgent?.wires, [3]);
     assert.equal(t.relay.hub.lastAgent?.appVersion, "0.1.2");
     assert.equal(t.relay.hub.lastAgent?.compatible, true);

@@ -14,7 +14,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "start": "node dist/src/cli.js serve",
-    "test": "npm run build && node --test --test-timeout=180000 dist/test/*.test.js"
+    "test": "npm run build && node --test --test-timeout=180000 dist/test/*.test.js",
+    "pretest": "test -n \"$RELAY_PLUGIN_DIR\" || test -x .plugins/plugin-temporal || scripts/fetch-plugins.sh $(node -p \"process.platform+'/'+(process.arch==='x64'?'amd64':process.arch)\") .plugins"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1176.0",
