@@ -85,9 +85,13 @@ plugin-temporal gives a store ID: `temporal:<namespace>/<namespace ID>/<deploy I
 
 To get the same store ID on the Mac, open Spec Studio > Settings > Backend, choose plugin-temporal, and set:
 
-- the same namespace (`TEMPORAL_NAMESPACE`) and `deploy_id` (`DEPLOY_ID`);
+- the same Temporal server, namespace (`TEMPORAL_NAMESPACE`) and `deploy_id` (`DEPLOY_ID`). The store ID holds the namespace ID, which comes from the server;
 - the same payload keys (`PAYLOAD_KEYS`);
-- an address of the same Temporal that the Mac can reach. The address is not part of the store ID.
+- the same bucket (`BUCKET_*`), so that each side can read the blobs and the exports of the other;
+- the same plugin-temporal version as the relay image;
+- an address of that Temporal that the Mac can reach. The address is not part of the store ID.
+
+Keep the Temporal frontend private. Reach it over a VPN or a private network, or use TLS with mTLS or an API key (`TEMPORAL_AUTH`). Do not open a frontend with `TEMPORAL_AUTH=plain` to the internet: anyone who reaches it can read the workflow list and stop or delete the workflows, and these workflows are the only store of your specs.
 
 ### Another plugin
 
@@ -108,10 +112,12 @@ The Compose file and the Helm chart have the settings and an example of a sideca
 
 Relay 0.6 and older had two built-in stores: a JSON store and a Temporal store with the relay's own workflows. This version removes them. Upgrade the image and keep the same settings: the first start moves the data into the plugin one time. The Mac keeps its pairing, and Claude AI keeps its sign-in.
 
-- **From the built-in JSON store**: the relay starts plugin-json on the same `RELAY_DATA_DIR` with the same `DEPLOY_ID`. plugin-json imports the old files (`config.json`, `pair-code.json`, `closed.json`, `specs/` and `desks/`), keeps a copy in `backup-relay-json-<time>/`, and removes the old files. Then the relay adds its attributes to the imported documents (log event `imported_documents_repaired`). A bad old file stops the start with a message that names the file, and changes nothing.
+- **From the built-in JSON store**: the relay starts plugin-json on the same `RELAY_DATA_DIR` with the same `DEPLOY_ID` (plugin-json imports only the files of that deploy ID). plugin-json imports the old files (`config.json`, `pair-code.json`, `closed.json`, `specs/` and `desks/`), keeps a copy in `backup-relay-json-<time>/`, and removes the old files. Then the relay adds its attributes to the imported documents (log event `imported_documents_repaired`). A bad old file stops the start with a message that names the file, and changes nothing.
 - **From the built-in Temporal store**: the relay starts plugin-temporal on the same namespace, `DEPLOY_ID`, `TASK_QUEUE` and `PAYLOAD_KEYS`. Before the plugin starts, the relay runs its old worker one time: each open spec, desk and relay-config workflow of this deploy ID gets the `handoff` update and continues as new as a plugin-temporal workflow with the same workflow ID (see [HANDOFF.md](https://github.com/spec-studio-app/plugin-temporal/blob/main/HANDOFF.md)). Then the relay stops the old worker and starts the plugin. The old worker and the plugin never run on one task queue at the same time. Then, one time, the relay writes a closed-spec record for each spec workflow that closed in the namespace's retention. The log has the counts (`handoff_moved_all`, `handoff_closed_specs`) and each workflow that failed (`handoff_failed`). A failure stops the start; the next start moves the workflows that are still open. The old worker can log a warning that it cannot run the type `SpecStudioEntity`: that is the first task of a moved workflow. Temporal tries that task again after a short delay, and plugin-temporal takes it. So for some seconds after the start, a moved spec can be missing from a list, and a waiting message goes to the Mac at the next scan (at most 60 seconds).
 
 The port opens only after the move, so no call comes during the move. A start with nothing to move loads no old workflow code.
+
+With Helm, upgrade the chart together with the image: the 0.8.0 chart has a startup probe of up to 5 minutes for the first start. A relay 0.3 Compose `dev` profile needs `TEMPORAL_ADDRESS=temporal:7233` in `.env`, else the relay starts on an empty plugin-json.
 
 To go back to an older relay after the move: from plugin-json, stop the relay, copy the files from the backup folder to the data folder, and remove `layout.json` and `state/`. From plugin-temporal, the open workflows are plugin workflows now, and an older relay cannot run them: stay on this version and correct forward.
 
