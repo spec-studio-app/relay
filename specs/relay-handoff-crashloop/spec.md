@@ -68,7 +68,7 @@ While the relay-config workflow did not move, every tool and agent call that nee
 - And the error names the desk's repo key
 
 ### R3 The move gives each workflow task the CPU it needs
-The relay moves one workflow at a time. The old worker runs at most one workflow task at a time. A failed move logs the real reason: the cause of the update error, not only "Workflow Update failed".
+The relay moves one workflow at a time. The old worker runs at most two workflow tasks at a time (one is not possible: the worker's sticky poller would hold the only slot). A failed move logs the real reason: the cause of the update error, not only "Workflow Update failed".
 
 #### R3.S1 One move at a time
 - Given 22 old workflows

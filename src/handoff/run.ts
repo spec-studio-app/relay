@@ -5,9 +5,16 @@
 // 1. Before the plugin starts (moveOpenWorkflows): list the open spec, desk and
 //    relay-config workflows of the old relay types for this deploy ID. When
 //    there is one or more, run the old worker, send the `handoff` update to
-//    each, wait until each run continued as new into the plugin's workflow
-//    type, and stop the old worker. The old worker and the plugin never poll
-//    one task queue at the same time.
+//    each, one at a time, wait until each run continued as new into the
+//    plugin's workflow type, and stop the old worker. A workflow that does not
+//    move is in the result's `failed` list: the plugin store retries it later
+//    (src/store/plugin/index.ts).
+//
+//    One at a time, and few workflow tasks at a time in the old worker: the
+//    worker starts with a cold cache, so each first task replays the whole
+//    history. Under a CPU limit (250m on Loomis), parallel replays of large
+//    histories each took longer than the 10 s workflow task timeout, and every
+//    update failed (relay 0.8.0).
 // 2. After the plugin starts (writeClosedSpecs): one time (the document
 //    relay/handoff), write a `closed-specs` document for each spec workflow of
 //    the old type that closed in the namespace's retention.
@@ -35,8 +42,12 @@ export const HANDOFF_KEY = "handoff";
 const MOVE_TIMEOUT_MS = 60_000;
 /** How long the relay waits for a spec that closes by its own rule during the move. */
 const CLOSE_WAIT_MS = 30_000;
-/** How many workflows move at the same time. */
-const MOVE_PARALLEL = 32;
+/**
+ * How many workflow tasks the old worker runs at the same time during the move.
+ * Not 1: the worker's sticky poller then holds the only slot while it waits,
+ * and the tasks on the normal task queue never start.
+ */
+export const MOVE_TASK_SLOTS = 2;
 
 export const TEMPORAL_UNREACHABLE =
   "The relay cannot reach Temporal for the move from its old Temporal store. Check TEMPORAL_ADDRESS and the Temporal auth settings (TEMPORAL_AUTH, TEMPORAL_API_KEY, TEMPORAL_TLS_CERT, TEMPORAL_TLS_KEY).";
@@ -52,6 +63,8 @@ export interface MoveResult {
   configs: number;
   /** Specs that closed by their own rule during the move: the closed-spec records cover them. */
   closed: number;
+  /** The workflows that did not move: the caller retries them. */
+  failed: OpenWorkflow[];
   /** Their workflow IDs: writeClosedSpecs writes their records from the workflow itself, not from the visibility list (it can lag). */
   closedIds: Array<{ workflowId: string; runId: string }>;
 }
@@ -64,6 +77,31 @@ export interface HandoffOptions {
   log: Logger;
   /** Tests: called after each workflow moved. A throw stops the move there. */
   afterMove?: (w: OpenWorkflow) => void | Promise<void>;
+  /** Tests: called before each workflow moves. A throw is a failed move of that workflow. */
+  beforeMove?: (w: OpenWorkflow) => void | Promise<void>;
+}
+
+/** The message of an error and of each cause under it: "Workflow Update failed" alone does not tell why. */
+export function errorChain(error: unknown): string {
+  const parts: string[] = [];
+  let e: unknown = error;
+  for (let depth = 0; e && depth < 6; depth++) {
+    const message = e instanceof Error ? e.message : String(e);
+    if (message && !parts.includes(message)) parts.push(message);
+    e = e instanceof Error ? (e as Error & { cause?: unknown }).cause : undefined;
+  }
+  return parts.join(": ") || "unknown error";
+}
+
+/** Wait for work, at most ms: a run whose workflow task waits for a long server backoff can hold an update for minutes. */
+async function withLimit<T>(work: Promise<T>, ms: number, text: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  work.catch(() => undefined);
+  try {
+    return await Promise.race([work, new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(text)), ms)))]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function clientsFor(t: TemporalSettings, keys: PayloadKeys) {
@@ -156,10 +194,10 @@ export async function moveOpenWorkflows(o: HandoffOptions): Promise<MoveResult |
       taskQueue: o.temporal.taskQueue,
       keys: o.keys,
       activities: createActivities({ bucket: o.bucket, log: o.log }),
+      maxConcurrentWorkflowTaskExecutions: MOVE_TASK_SLOTS,
     });
     const running = workers.run();
-    const result: MoveResult = { specs: 0, desks: 0, configs: 0, closed: 0, closedIds: [] };
-    const failed: string[] = [];
+    const result: MoveResult = { specs: 0, desks: 0, configs: 0, closed: 0, failed: [], closedIds: [] };
     /** A spec run that completed by its own rule (its grace period ended while the old worker ran). */
     const closedByItself = async (w: OpenWorkflow): Promise<string | null> => {
       if (w.kind !== "spec") return null;
@@ -176,6 +214,7 @@ export async function moveOpenWorkflows(o: HandoffOptions): Promise<MoveResult |
     const moveOne = async (w: OpenWorkflow): Promise<void> => {
       const client = w.kind === "config" ? config : data;
       try {
+        await o.beforeMove?.(w);
         const handle = client.workflow.getHandle(w.workflowId);
         const end = Date.now() + MOVE_TIMEOUT_MS;
         // A run can continue as new into its old type (its update limit) at the moment of the
@@ -186,7 +225,11 @@ export async function moveOpenWorkflows(o: HandoffOptions): Promise<MoveResult |
           if (latest.type === PLUGIN_WORKFLOW_TYPE) break;
           if (latest.status.name !== "RUNNING") throw new Error(`the run ended as ${latest.status.name}`);
           if (tries >= 3) throw new Error("the workflow did not continue as the plugin's type");
-          await handle.executeUpdate(handoffUpdate, { args: [boundFor(w.workflowId)] });
+          await withLimit(
+            handle.executeUpdate(handoffUpdate, { args: [boundFor(w.workflowId)] }),
+            Math.max(1, end - Date.now()),
+            "the handoff update did not complete in time",
+          );
           for (;;) {
             const status = (await client.workflow.getHandle(w.workflowId, latest.runId).describe()).status.name;
             if (status === "CONTINUED_AS_NEW") break;
@@ -207,23 +250,18 @@ export async function moveOpenWorkflows(o: HandoffOptions): Promise<MoveResult |
           o.log({ event: "handoff_closed_during_move", workflowId: w.workflowId });
           return;
         }
-        // The reason has no payload: update and describe errors hold only Temporal's text.
-        failed.push(w.workflowId);
-        o.log({ event: "handoff_failed", kind: w.kind, workflowId: w.workflowId, reason: (error as Error).message });
+        // The reason has no payload: update and describe errors hold only Temporal's text and the validator's.
+        result.failed.push(w);
+        o.log({ event: "handoff_failed", kind: w.kind, workflowId: w.workflowId, reason: errorChain(error) });
       }
     };
     try {
-      if (o.afterMove) {
-        // Tests: one at a time, so a test can stop the move after a given workflow.
-        for (const w of open) {
-          await moveOne(w);
-          await o.afterMove(w);
-        }
-      } else {
-        // All at once, in groups: the old worker also takes the first task of each moved run
-        // (the plugin's type) and fails it, and Temporal then retries that task with a growing
-        // delay. The shorter the old worker runs, the sooner plugin-temporal takes the moved runs.
-        for (let i = 0; i < open.length; i += MOVE_PARALLEL) await Promise.all(open.slice(i, i + MOVE_PARALLEL).map(moveOne));
+      // One at a time (see the top of this file). The relay-config workflow first:
+      // the plugin starts only after it moved.
+      const ordered = [...open.filter((w) => w.kind === "config"), ...open.filter((w) => w.kind !== "config")];
+      for (const w of ordered) {
+        await moveOne(w);
+        await o.afterMove?.(w);
       }
     } finally {
       // The old worker stops before the plugin starts its own on the same task queues.
@@ -231,12 +269,7 @@ export async function moveOpenWorkflows(o: HandoffOptions): Promise<MoveResult |
       await running.catch(() => undefined);
       await native.close();
     }
-    o.log({ event: "handoff_moved_all", specs: result.specs, desks: result.desks, configs: result.configs, closed: result.closed, failed: failed.length });
-    if (failed.length > 0) {
-      throw new StartupError(
-        `The relay could not move ${failed.length} workflow(s) of its old Temporal store to plugin-temporal: ${failed.join(", ")}. The log has each reason. Start the relay again to try again.`,
-      );
-    }
+    o.log({ event: "handoff_moved_all", specs: result.specs, desks: result.desks, configs: result.configs, closed: result.closed, failed: result.failed.length });
     return result;
   } finally {
     await connection.close();
