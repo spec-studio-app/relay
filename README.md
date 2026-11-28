@@ -283,7 +283,7 @@ The codec endpoints load only the data key. The payloads of the relay-config wor
 | `RELAY_STORE` | no | `json` or `temporal`. Default: `temporal` when `TEMPORAL_ADDRESS` is set, else `json`. |
 | `RELAY_DATA_DIR` | no | The data folder of plugin-json, and of plugin-temporal's blobs when no bucket is set. Default `/data`. |
 | `RELAY_PLUGIN_DIR` | no | The folder of the bundled plugins. Default `/usr/local/lib/relay/plugins`. |
-| `RELAY_PLUGIN` | no | A backend plugin command, with its arguments. See [A store plugin](#a-store-plugin). Not with `RELAY_STORE` or `RELAY_PLUGIN_URL`. |
+| `RELAY_PLUGIN` | no | A backend plugin command, with its arguments. See [Another plugin](#another-plugin). Not with `RELAY_STORE` or `RELAY_PLUGIN_URL`. |
 | `RELAY_PLUGIN_URL` | no | The URL of a backend plugin sidecar, for example `http://plugin:7070/rpc`. Not with `RELAY_STORE` or `RELAY_PLUGIN`. |
 | `RELAY_PLUGIN_TOKEN` | no | The token of the plugin sidecar. |
 | `RELAY_PLUGIN_<NAME>` | no | The plugin setting `<name>` (in lowercase). |
