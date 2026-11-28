@@ -281,25 +281,38 @@ export async function openPluginStore(
     async start({ log, print }) {
       await checkBucket({ bucket: o.bucket, log });
       const code = newPairCode();
-      let made: boolean;
-      try {
-        // Another deploy's data stops the start before anything is written.
-        await configStore.read();
-        // The documents of plugin-json's import of the old JSON store get the relay's attributes.
-        await repairImported(docs, config.deployId, o.log);
-        // The closed specs of the old Temporal store, one time.
-        if (handoff) {
-          const { writeClosedSpecs } = await import("../../handoff/run.js");
-          await writeClosedSpecs({ ...handoff, docs, closedDuringMove });
+      let made = false;
+      // The specs and desks that did not move retry in the background, once.
+      if (handoff && pending.length > 0) void retryMoves(docs);
+      for (let attempt = 0; ; attempt++) {
+        try {
+          // Another deploy's data stops the start before anything is written.
+          await configStore.read();
+          // The documents of plugin-json's import of the old JSON store get the relay's attributes.
+          await repairImported(docs, config.deployId, o.log);
+          // The closed specs of the old Temporal store, one time.
+          if (handoff) {
+            const { writeClosedSpecs } = await import("../../handoff/run.js");
+            await writeClosedSpecs({ ...handoff, docs, closedDuringMove });
+          }
+          // The timers first: a failure there stops the start before a new
+          // config makes a pairing code that would never be printed.
+          await specs.startTimers();
+          made = await configStore.create({ hash: pairCodeHash(code), expiresAt: Date.now() + PAIR_CODE_TTL_MS });
+          break;
+        } catch (error) {
+          // Just after the move, a moved workflow can be slow to answer: the old worker failed
+          // its first task, and Temporal waits before it tries the task again (README). The
+          // plugin then answers "unavailable": wait and try the start again, do not exit.
+          if (handoff && error instanceof StoreUnavailableError && !closed) {
+            const delayMs = retryDelay(attempt, { firstMs: 5_000, maxMs: 60_000 });
+            log({ event: "store_start_retry", delayMs });
+            await pause(delayMs, stop.signal);
+            if (!closed) continue;
+          }
+          if (error instanceof StoreUnavailableError || error instanceof StoreRefusedError) throw new StartupError(pluginStartText(plugin, error));
+          throw error;
         }
-        // The timers first: a failure there stops the start before a new
-        // config makes a pairing code that would never be printed.
-        await specs.startTimers();
-        if (handoff && pending.length > 0) void retryMoves(docs);
-        made = await configStore.create({ hash: pairCodeHash(code), expiresAt: Date.now() + PAIR_CODE_TTL_MS });
-      } catch (error) {
-        if (error instanceof StoreUnavailableError || error instanceof StoreRefusedError) throw new StartupError(pluginStartText(plugin, error));
-        throw error;
       }
       if (!made) return { pairCode: null };
       log({ event: "relay_config_started" });
