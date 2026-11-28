@@ -1,0 +1,25 @@
+# The backend plugins that the relay image bundles in /usr/local/lib/relay/plugins.
+# scripts/fetch-plugins.sh reads this file; the Dockerfile's plugins stage runs it.
+#
+# Each [name] section is one plugin:
+#   repo=<owner>/<repo>            the GitHub repo
+#   version=<v>                    a release of the repo, and for each platform
+#   sha256.<os>_<arch>=<64 hex>    the SHA-256 of <name>_<v>_<os>_<arch>.tar.gz,
+#                                  from the release's checksums.txt
+#   ref=<git commit>               or: a commit to build from source with Go
+#
+# The release workflow refuses a ref= pin: a release bundles only pinned
+# releases with their checksums.
+
+[plugin-json]
+repo=spec-studio-app/plugin-json
+version=0.2.0
+sha256.linux_amd64=e75c5b3a3e50c6911165293e6d0a2bbc85d346f5913a9701fa197428b4837dc4
+sha256.linux_arm64=368a9b3688684da208b46a28ed5cefc19b97dfd06ceec2d3124d253ddeb609b1
+sha256.darwin_amd64=2737d34bba07529423b78c42ef43c62b31f341db229445a79131b7786ee81574
+sha256.darwin_arm64=db75b131215d5a008f378e56efa62ac9022c5ad860c38f7dbeaab13ceaa5032e
+
+[plugin-temporal]
+repo=spec-studio-app/plugin-temporal
+# No release yet: the first release (v0.1.0) replaces this ref.
+ref=cd0fbcfd66fe8727839a4a928ce3e0083d4d8d25

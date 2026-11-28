@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -183,4 +184,96 @@ test("review: the Compose sidecar example names its volume under volumes", () =>
   const compose = readFileSync(`${root}compose.yaml`, "utf8");
   assert.match(compose, /^\s*#\s+- plugin-data:\/data$/m);
   assert.match(compose, /^volumes:\n[\s\S]*^\s*# plugin-data:$/m);
+});
+
+/** The [name] sections of plugins.pin: key=value pairs, comments removed. */
+function readPin(text: string): Map<string, Map<string, string>> {
+  const sections = new Map<string, Map<string, string>>();
+  let current: Map<string, string> | null = null;
+  for (const raw of text.split("\n")) {
+    const line = raw.replace(/#.*/, "").replace(/\s/g, "");
+    if (!line) continue;
+    const head = /^\[(.+)\]$/.exec(line);
+    if (head) {
+      current = new Map();
+      sections.set(head[1], current);
+      continue;
+    }
+    const at = line.indexOf("=");
+    if (current && at > 0) current.set(line.slice(0, at), line.slice(at + 1));
+  }
+  return sections;
+}
+
+test("relay-plugins-only R1.S1: plugins.pin pins both plugins, and the image copies both binaries", () => {
+  const pin = readPin(readFileSync(`${root}plugins.pin`, "utf8"));
+  for (const name of ["plugin-json", "plugin-temporal"]) {
+    const s = pin.get(name);
+    assert.ok(s, `plugins.pin has a [${name}] section`);
+    assert.equal(s.get("repo"), `spec-studio-app/${name}`);
+    if (s.has("version")) {
+      for (const platform of ["linux_amd64", "linux_arm64"]) assert.match(s.get(`sha256.${platform}`) ?? "", /^[0-9a-f]{64}$/, `${name} ${platform}`);
+    } else {
+      assert.match(s.get("ref") ?? "", /^[0-9a-f]{40}$/, `${name} has a version or a full commit ref`);
+    }
+  }
+  const dockerfile = readFileSync(`${root}Dockerfile`, "utf8");
+  assert.match(dockerfile, /scripts\/fetch-plugins\.sh "\$\{TARGETPLATFORM/);
+  assert.match(dockerfile, /COPY --from=plugins \/out\/plugin-json \/out\/plugin-temporal \/usr\/local\/lib\/relay\/plugins\//);
+  const release = readFileSync(`${root}.github/workflows/release.yml`, "utf8");
+  assert.match(release, /build-args: PLUGINS_RELEASE=1/);
+});
+
+test("relay-plugins-only R1.S2: a wrong checksum stops the fetch, and the message names the plugin and the platform", () => {
+  const dir = mkdtempSync(join(tmpdir(), "relay-fetch-"));
+  try {
+    const content = join(dir, "content");
+    execFileSync("mkdir", ["-p", content]);
+    writeFileSync(join(content, "plugin-json"), "#!/bin/sh\n");
+    execFileSync("tar", ["-czf", join(dir, "plugin-json_9.9.9_linux_amd64.tar.gz"), "-C", content, "plugin-json"]);
+    writeFileSync(join(dir, "plugins.pin"), `[plugin-json]\nrepo=spec-studio-app/plugin-json\nversion=9.9.9\nsha256.linux_amd64=${"0".repeat(64)}\n`);
+    let stderr = "";
+    let status = 0;
+    try {
+      execFileSync(`${root}scripts/fetch-plugins.sh`, ["linux/amd64", join(dir, "out")], {
+        env: { ...process.env, PIN: join(dir, "plugins.pin"), PLUGIN_URL_BASE: `file://${dir}`, PLUGINS_ONLY: "plugin-json" },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (error) {
+      status = (error as { status: number }).status;
+      stderr = String((error as { stderr: Buffer }).stderr);
+    }
+    assert.equal(status, 1);
+    assert.match(stderr, /plugin-json: the SHA-256 of plugin-json_9\.9\.9_linux_amd64\.tar\.gz for linux\/amd64/);
+    // With the right sum, the binary arrives.
+    const sum = createHash("sha256").update(readFileSync(join(dir, "plugin-json_9.9.9_linux_amd64.tar.gz"))).digest("hex");
+    writeFileSync(join(dir, "plugins.pin"), `[plugin-json]\nrepo=spec-studio-app/plugin-json\nversion=9.9.9\nsha256.linux_amd64=${sum}\n`);
+    execFileSync(`${root}scripts/fetch-plugins.sh`, ["linux/amd64", join(dir, "out")], {
+      env: { ...process.env, PIN: join(dir, "plugins.pin"), PLUGIN_URL_BASE: `file://${dir}`, PLUGINS_ONLY: "plugin-json" },
+      stdio: "ignore",
+    });
+    assert.equal(readFileSync(join(dir, "out", "plugin-json"), "utf8"), "#!/bin/sh\n");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("relay-plugins-only R1: a release refuses a ref pin", () => {
+  const dir = mkdtempSync(join(tmpdir(), "relay-fetch-"));
+  try {
+    writeFileSync(join(dir, "plugins.pin"), `[plugin-temporal]\nrepo=spec-studio-app/plugin-temporal\nref=${"a".repeat(40)}\n`);
+    let stderr = "";
+    try {
+      execFileSync(`${root}scripts/fetch-plugins.sh`, ["linux/amd64", join(dir, "out")], {
+        env: { ...process.env, PIN: join(dir, "plugins.pin"), PLUGINS_RELEASE: "1", PLUGINS_ONLY: "plugin-temporal" },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      assert.fail("the fetch must fail");
+    } catch (error) {
+      stderr = String((error as { stderr?: Buffer }).stderr ?? "");
+    }
+    assert.match(stderr, /A release needs version= and its checksums/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
