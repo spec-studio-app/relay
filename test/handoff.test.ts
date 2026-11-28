@@ -223,7 +223,9 @@ test("relay-plugins-only R5.S4: a handoff that stops in the middle continues at 
     assert.equal(moved, 1);
     const types = async () =>
       Promise.all(["one", "two", "three"].map((slug) => typeOf(h, specWorkflowId(h.deployId, specAddress(REPO, slug).repoKey, slug))));
-    assert.equal((await types()).filter((x) => x === "SpecStudioEntity").length, 1);
+    // The relay-config workflow moves first (relay 0.8.1): the specs wait for the next start.
+    assert.equal(await typeOf(h, relayConfigWorkflowId(h.deployId), "config"), "SpecStudioEntity");
+    assert.equal((await types()).filter((x) => x === "SpecStudioEntity").length, 0);
 
     // The next start moves the rest, and the start ends with all of them moved.
     const store = await newStore(h, logs, dataDir);
