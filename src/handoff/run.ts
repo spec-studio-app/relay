@@ -52,6 +52,8 @@ export interface MoveResult {
   configs: number;
   /** Specs that closed by their own rule during the move: the closed-spec records cover them. */
   closed: number;
+  /** Their workflow IDs: writeClosedSpecs writes their records from the workflow itself, not from the visibility list (it can lag). */
+  closedIds: string[];
 }
 
 export interface HandoffOptions {
@@ -156,7 +158,7 @@ export async function moveOpenWorkflows(o: HandoffOptions): Promise<MoveResult |
       activities: createActivities({ bucket: o.bucket, log: o.log }),
     });
     const running = workers.run();
-    const result: MoveResult = { specs: 0, desks: 0, configs: 0, closed: 0 };
+    const result: MoveResult = { specs: 0, desks: 0, configs: 0, closed: 0, closedIds: [] };
     const failed: string[] = [];
     /** A spec run that completed by its own rule (its grace period ended while the old worker ran). */
     const closedByItself = async (w: OpenWorkflow): Promise<boolean> => {
@@ -200,6 +202,7 @@ export async function moveOpenWorkflows(o: HandoffOptions): Promise<MoveResult |
       } catch (error) {
         if (await closedByItself(w)) {
           result.closed++;
+          result.closedIds.push(w.workflowId);
           o.log({ event: "handoff_closed_during_move", workflowId: w.workflowId });
           return;
         }
@@ -227,7 +230,7 @@ export async function moveOpenWorkflows(o: HandoffOptions): Promise<MoveResult |
       await running.catch(() => undefined);
       await native.close();
     }
-    o.log({ event: "handoff_moved_all", ...result, failed: failed.length });
+    o.log({ event: "handoff_moved_all", specs: result.specs, desks: result.desks, configs: result.configs, closed: result.closed, failed: failed.length });
     if (failed.length > 0) {
       throw new StartupError(
         `The relay could not move ${failed.length} workflow(s) of its old Temporal store to plugin-temporal: ${failed.join(", ")}. The log has each reason. Start the relay again to try again.`,
@@ -240,15 +243,29 @@ export async function moveOpenWorkflows(o: HandoffOptions): Promise<MoveResult |
 }
 
 /** Part 2: one time, a closed-specs document for each closed spec of the old store. Null when it was done before. */
-export async function writeClosedSpecs(o: HandoffOptions & { docs: Docs; now?: () => number }): Promise<{ closedSpecs: number; skipped: number } | null> {
-  if (await o.docs.get(CONFIG_COLLECTION, HANDOFF_KEY)) return null;
+export async function writeClosedSpecs(
+  o: HandoffOptions & { docs: Docs; now?: () => number; closedDuringMove?: string[] },
+): Promise<{ closedSpecs: number; skipped: number } | null> {
+  const done = !!(await o.docs.get(CONFIG_COLLECTION, HANDOFF_KEY));
+  const extra = o.closedDuringMove ?? [];
+  if (done && extra.length === 0) return null;
   const now = o.now ?? Date.now;
   const { connection } = await clientsFor(o.temporal, o.keys);
   let closedSpecs = 0;
   let skipped = 0;
   try {
-    const query = `ExecutionStatus = 'Completed' AND RelayDeployId = '${o.deployId}' AND WorkflowType = '${OLD_TYPES.spec}'`;
-    for (const e of await listRaw(connection, o.temporal.namespace, query)) {
+    const rows: RawExecution[] = [];
+    if (!done) {
+      const query = `ExecutionStatus = 'Completed' AND RelayDeployId = '${o.deployId}' AND WorkflowType = '${OLD_TYPES.spec}'`;
+      rows.push(...(await listRaw(connection, o.temporal.namespace, query)));
+    }
+    // The specs that closed during this start's move: from the workflow itself, because visibility can lag.
+    for (const workflowId of extra) {
+      if (rows.some((e) => e.execution?.workflowId === workflowId)) continue;
+      const d = await connection.workflowService.describeWorkflowExecution({ namespace: o.temporal.namespace, execution: { workflowId } });
+      if (d.workflowExecutionInfo) rows.push(d.workflowExecutionInfo);
+    }
+    for (const e of rows) {
       const workflowId = e.execution?.workflowId ?? "";
       const seconds = e.closeTime?.seconds;
       const closedAt = seconds != null ? Number(seconds) * 1000 + Math.floor((e.closeTime?.nanos ?? 0) / 1e6) : now();
@@ -272,7 +289,7 @@ export async function writeClosedSpecs(o: HandoffOptions & { docs: Docs; now?: (
   } finally {
     await connection.close();
   }
-  await o.docs.create(CONFIG_COLLECTION, HANDOFF_KEY, { version: 1, at: new Date(now()).toISOString(), closedSpecs, skipped }, { deployId: o.deployId });
+  if (!done) await o.docs.create(CONFIG_COLLECTION, HANDOFF_KEY, { version: 1, at: new Date(now()).toISOString(), closedSpecs, skipped }, { deployId: o.deployId });
   o.log({ event: "handoff_closed_specs", closedSpecs, skipped });
   return { closedSpecs, skipped };
 }

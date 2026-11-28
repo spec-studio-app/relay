@@ -308,6 +308,9 @@ test("relay-plugins-only R5: a spec that closes by its own rule during the move 
       const closedDuring = logs.some((e) => e.event === "handoff_closed_during_move");
       const moved = logs.some((e) => e.event === "handoff_moved" && e.workflowId === specWorkflowId(h.deployId, ending.repoKey, "ending"));
       assert.ok(closedDuring || moved, "the spec either closed by itself or moved");
+      // Either way, the spec is in the list: as a closed spec, or as a moved spec in its grace period.
+      const listed = await store.specs.list({ all: true });
+      assert.ok(listed.some((x) => x.slug === "ending"), "the spec is listed after the move");
     } finally {
       await store.close();
     }

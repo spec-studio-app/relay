@@ -138,9 +138,10 @@ export async function openPluginStore(
     plugin.bundled === "temporal" && o.handoff !== false && config.temporal && config.payloadKeys
       ? { temporal: config.temporal, keys: config.payloadKeys, deployId: config.deployId, bucket: o.bucket, log: o.log, ...(o.afterMove ? { afterMove: o.afterMove } : {}) }
       : null;
+  let closedDuringMove: string[] = [];
   if (handoff) {
     const { moveOpenWorkflows } = await import("../../handoff/run.js");
-    await moveOpenWorkflows(handoff);
+    closedDuringMove = (await moveOpenWorkflows(handoff))?.closedIds ?? [];
   }
   const client = await connectPlugin(plugin, o);
   o.log({
@@ -186,7 +187,7 @@ export async function openPluginStore(
         // The closed specs of the old Temporal store, one time.
         if (handoff) {
           const { writeClosedSpecs } = await import("../../handoff/run.js");
-          await writeClosedSpecs({ ...handoff, docs });
+          await writeClosedSpecs({ ...handoff, docs, closedDuringMove });
         }
         // The timers first: a failure there stops the start before a new
         // config makes a pairing code that would never be printed.
