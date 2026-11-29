@@ -80,3 +80,23 @@ test("desk-levels R1.S1: a read of an old bench moves it to benches, so a later 
     await h.close();
   }
 });
+
+test("desk-levels R1.S1: a filtered list ignores the old desks document of a moved bench", { skip }, async () => {
+  const h = await harness(undefined);
+  try {
+    // The old document has a message for the Mac, so it has pendingForMac.
+    await putOld(h, true);
+    assert.deepEqual((await h.benches.list({ pendingForMac: true })).map((b) => b.repoKey), [KEY]);
+    // The ack moves the bench to `benches`. The new document has no message for the Mac.
+    await h.benches.ack({ repoKey: KEY }, 1);
+    assert.equal((await h.store.client.state.get({ collection: BENCHES, key: KEY })).exists, true);
+    const old = await h.store.client.state.get({ collection: LEGACY_DESKS, key: KEY });
+    assert.ok(old.exists, "the old document stays");
+    assert.equal(old.attributes.pendingForMac, true, "the old document keeps its flag");
+    assert.deepEqual(await h.benches.list({ pendingForMac: true }), [], "the old document does not come back");
+    assert.deepEqual(await h.benches.list({ pendingForCoordinator: true }), []);
+    assert.deepEqual((await h.benches.list()).map((b) => b.repoKey), [KEY], "the unfiltered list shows the bench once");
+  } finally {
+    await h.close();
+  }
+});

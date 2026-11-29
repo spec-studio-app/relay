@@ -158,8 +158,9 @@ export class PluginBenchStore implements BenchStore {
   }
 
   async list(filter: BenchListFilter = {}): Promise<ListedBench[]> {
-    const where: Attributes = { deployId: this.o.deployId };
-    if (filter.repoKey) where.repoKey = filter.repoKey;
+    const base: Attributes = { deployId: this.o.deployId };
+    if (filter.repoKey) base.repoKey = filter.repoKey;
+    const where: Attributes = { ...base };
     if (filter.pendingForMac) where.pendingForMac = true;
     if (filter.pendingForCoordinator) where.pendingForCoordinator = true;
     const out: ListedBench[] = [];
@@ -168,7 +169,10 @@ export class PluginBenchStore implements BenchStore {
       const memo = benchMemo(s);
       if (s.deployId === this.o.deployId && matchesBenchFilter(s.bench.repoKey, memo, filter)) out.push({ repoKey: s.bench.repoKey, memo });
     };
-    for (const item of await this.docs.list<BenchDoc>(BENCHES, where)) {
+    // Read all the `benches` documents of the deploy, also those that do not match the filter.
+    // Each key goes into `seen`, so the old `desks` document of a moved bench never comes back.
+    // `add` applies the filter.
+    for (const item of await this.docs.list<BenchDoc>(BENCHES, base)) {
       seen.add(item.key);
       add(item.value.state);
     }
