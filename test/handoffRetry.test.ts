@@ -129,7 +129,14 @@ test("relay-handoff-crashloop R1.S2, R2.S2, R2.S3, R3.S1, R4.S1: a desk that fai
     await eventually(async () => (await typeOf(h, deskWorkflowId(h.deployId, other))) === "SpecStudioEntity", 30_000);
     await eventually(async () => logs.some((e) => e.event === "handoff_retry_done"), 30_000);
     assert.ok(logs.some((e) => e.event === "handoff_moved" && e.workflowId === deskWorkflowId(h.deployId, other)));
-    assert.ok(await relay.gate.benches.get({ repoKey: other }));
+    // A desk that moved at a retry can be "not available" for about two minutes. During the retry,
+    // the plugin's worker runs the new run's first task at once, and the task schedules the plugin's
+    // activity ExportRun on the shared task queue. The old worker still runs for some milliseconds
+    // and can take that activity. It does not have the activity, and its shutdown loses the result.
+    // Temporal then waits for the activity's heartbeat timeout (120 s) before the plugin gets it.
+    // So wait until the bench answers, for longer than that timeout. Other errors and a missing
+    // bench still fail. The test must end before --test-timeout (180 s).
+    assert.ok(await whenAnswered(() => relay!.gate.benches.get({ repoKey: other }), 150_000));
 
     // R3.S1: one move at a time.
     assert.equal(most, 1);
