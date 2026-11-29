@@ -33,7 +33,7 @@ export class StoreGate {
     };
     const bench = (ref: { repoKey: string }) => {
       const store = this.need();
-      if (this.moving.has(deskWorkflowId(this.deployId, ref.repoKey))) throw new StoreMovingError(`the desk of the repo ${ref.repoKey}`);
+      if (this.moving.has(deskWorkflowId(this.deployId, ref.repoKey))) throw new StoreMovingError(`the bench of the repo ${ref.repoKey}`);
       return store.benches;
     };
     const config = () => this.need().config;

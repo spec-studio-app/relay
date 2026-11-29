@@ -30,7 +30,7 @@ export class SpecDroppedError extends Error {
 /** The relay has no record of the repo's bench: the agent never sent it. */
 export class BenchNotFoundError extends Error {
   constructor() {
-    super("The relay has no desk for this repo.");
+    super("The relay has no bench for this repo.");
   }
 }
 

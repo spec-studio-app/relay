@@ -451,11 +451,11 @@ export const BENCH_GONE_TEXT = "The repo is not in Spec Studio on this Mac.";
 export const BENCH_ARCHIVED_TEXT = "The repo is archived.";
 
 /** The refusal of send_message to the bench of an archived repo. */
-export const BENCH_ARCHIVED_REFUSAL = "The repo is archived. Unarchive it in Spec Studio to message its desk.";
+export const BENCH_ARCHIVED_REFUSAL = "The repo is archived. Unarchive it in Spec Studio to message its bench.";
 
 /** The refusal when Claude AI cannot message a bench and the agent gave no reason. */
 export const BENCH_OFF_TEXT =
-  "Claude AI cannot message this desk. The user can turn it on in Spec Studio, Settings, Remote Relay.";
+  "Claude AI cannot message this bench. The user can turn it on in Spec Studio, Settings, Remote Relay.";
 
 export function initialBenchState(deployId: string, bench: BenchAddress, updateLimit = DEFAULT_UPDATE_LIMIT): BenchState {
   return {

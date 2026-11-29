@@ -187,7 +187,7 @@ test("relay-handoff-crashloop R1.S1, R2.S1, R2.S3, R4.S2: HTTP serves while the 
 
     // R2.S3: the desk that did not move yet gets the moving error with its repo key.
     if (deskTries <= 3 && relay.gate.movingIds().includes(deskWorkflowId(h.deployId, other))) {
-      await assert.rejects(relay.gate.benches.get({ repoKey: other }), new RegExp(`desk of the repo ${other}`));
+      await assert.rejects(relay.gate.benches.get({ repoKey: other }), new RegExp(`bench of the repo ${other}`));
     }
     await eventually(async () => (await typeOf(h, deskWorkflowId(h.deployId, other))) === "SpecStudioEntity", 30_000);
     await eventually(async () => !!(await relay!.gate.benches.get({ repoKey: other }).catch(() => null)), 10_000);
@@ -241,7 +241,7 @@ test("relay-stuck-desks R2.S1, R2.S2: a stuck desk that the owner terminates lea
     const failed = logs.find((e) => e.event === "handoff_failed" && e.workflowId === stuckId);
     assert.equal(failed?.stuck, true, "the line says that the move cannot succeed");
     assert.ok(relay.gate.movingIds().includes(stuckId));
-    await assert.rejects(relay.gate.benches.get({ repoKey: other }), new RegExp(`desk of the repo ${other}`));
+    await assert.rejects(relay.gate.benches.get({ repoKey: other }), new RegExp(`bench of the repo ${other}`));
 
     // The owner terminates the old desk's run.
     await h.clients.data.workflow.getHandle(stuckId).terminate("relay-stuck-desks test: rebuild from the Mac");

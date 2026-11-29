@@ -1,6 +1,6 @@
 // The tools send_message, read_messages and upload_attachment. They use the
-// spec store and the desk store, with the Mac online or offline. A repo with a
-// slug means the spec; a repo with no slug means the repo's desk.
+// spec store and the bench store, with the Mac online or offline. A repo with a
+// slug means the spec; a repo with no slug means the repo's bench.
 import { repoKeyOf } from "./store/address.js";
 import { BenchNotFoundError, BenchRefusedError, SpecClosingError, SpecDroppedError, SpecNotFoundError, StoreMovingError, StoreRefusedError, StoreUnavailableError } from "./store/errors.js";
 import type { BenchStore, SpecStore } from "./store/types.js";
@@ -17,11 +17,11 @@ export interface MessageToolsOptions {
   specs: SpecStore;
   /** Push a new message to the Mac when the agent is connected. */
   push: (spec: SpecAddress, message: Message) => void;
-  /** The desks. Without it a slug is required. */
+  /** The benches. Without it a slug is required. */
   benches?: BenchStore;
-  /** Push a new desk message to the Mac. False when no agent that takes desk messages is connected. */
-  pushBench?: (desk: BenchAddress, message: BenchMessage) => boolean;
-  /** True when the connected Mac takes desk messages, false when it does not, null when no Mac is connected. */
+  /** Push a new bench message to the Mac. False when no agent that takes bench messages is connected. */
+  pushBench?: (bench: BenchAddress, message: BenchMessage) => boolean;
+  /** True when the connected Mac takes bench messages, false when it does not, null when no Mac is connected. */
   macTakesBenches?: () => boolean | null;
   /** The repo paths of the Mac's last hello, or null. */
   helloRepos?: () => Promise<string[] | null>;
@@ -43,19 +43,19 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** The line of a send_message answer and an offline read_spec for a spec of an archived repo. */
 export const ARCHIVED_REPO_TEXT = BENCH_ARCHIVED_TEXT;
 
-/** The refusal text of a desk: an archived desk says how to message it again. */
+/** The refusal text of a bench: an archived bench says how to message it again. */
 function benchRefusal(reason: string): string {
   return reason === BENCH_ARCHIVED_TEXT ? BENCH_ARCHIVED_REFUSAL : reason;
 }
 
-/** The tool's text when the relay has no desk for the repo. */
+/** The tool's text when the relay has no bench for the repo. */
 export function noBenchText(repo: string): string {
-  return `The relay has no desk for the repo "${repo}". Call list_repos for the repo paths.`;
+  return `The relay has no bench for the repo "${repo}". Call list_repos for the repo paths.`;
 }
 
-/** The tool's text when the connected Mac runs a Spec Studio that does not take desk messages. */
+/** The tool's text when the connected Mac runs a Spec Studio that does not take bench messages. */
 export const OLD_APP_BENCH_TEXT =
-  "The Spec Studio on the Mac does not take desk messages. Update Spec Studio on the Mac to message a desk.";
+  "The Spec Studio on the Mac does not take bench messages. Update Spec Studio on the Mac to message a bench.";
 
 /** The last part of a repo path: its name. */
 function repoName(path: string): string {
@@ -63,13 +63,13 @@ function repoName(path: string): string {
   return parts[parts.length - 1] ?? path;
 }
 
-/** A desk message as read_messages shows it: its repo and "desk": true in place of the spec. */
+/** A bench message as read_messages shows it: its repo and "bench": true in place of the spec. */
 function shownBench(message: BenchMessage, repo: string | undefined) {
   return {
     seq: message.seq,
     id: message.id,
     from: message.from,
-    desk: true as const,
+    bench: true as const,
     repo: repo ?? message.bench.repo ?? null,
     text: message.text,
     ...(message.replyTo ? { replyTo: message.replyTo } : {}),
@@ -148,8 +148,8 @@ export class MessageTools {
   }
 
   /**
-   * No desk for the repo: an old app on the Mac (it has the repo, but sends no
-   * desks frame), or a repo that the Mac does not have.
+   * No bench for the repo: an old app on the Mac (it has the repo, but sends no
+   * benches frame), or a repo that the Mac does not have.
    */
   private async noBench(repo: string): Promise<string> {
     if (this.o.macTakesBenches?.() !== false) return noBenchText(repo);
@@ -159,31 +159,31 @@ export class MessageTools {
   }
 
   /**
-   * The desk of a repo: by its path, or by its name when one desk has that
-   * name. By name, an active desk wins over an archived desk. Null when the
-   * relay has no desk for the repo.
+   * The bench of a repo: by its path, or by its name when one bench has that
+   * name. By name, an active bench wins over an archived bench. Null when the
+   * relay has no bench for the repo.
    */
   private async findBench(repo: string): Promise<BenchState | null> {
-    const desks = this.o.benches!;
-    const byPath = await desks.get({ repoKey: repoKeyOf(repo) });
+    const benches = this.o.benches!;
+    const byPath = await benches.get({ repoKey: repoKeyOf(repo) });
     if (byPath) return byPath;
     if (repo.includes("/")) return null;
-    // Desk records stay after a repo moves or leaves Spec Studio: a name
-    // matches only the desks of the Mac's last desks frame, and the archived desks.
-    const named = (await desks.list()).filter(
+    // Bench records stay after a repo moves or leaves Spec Studio: a name
+    // matches only the benches of the Mac's last benches frame, and the archived benches.
+    const named = (await benches.list()).filter(
       (d) => d.memo.repo && repoName(d.memo.repo) === repo && d.memo.reason !== BENCH_GONE_TEXT,
     );
-    // An archived desk matches only when no active desk has the name, so that
+    // An archived bench matches only when no active bench has the name, so that
     // its archived answer still works by name.
     const active = named.filter((d) => d.memo.reason !== BENCH_ARCHIVED_TEXT);
     const matches = active.length > 0 ? active : named;
     if (matches.length > 1) {
       throw new BenchRefusedError(`More than one repo has the name "${repo}". Give the repo path from list_repos.`);
     }
-    if (matches.length === 1) return desks.get({ repoKey: matches[0].repoKey });
-    // A desk on the retry list of the move to plugin-temporal is not in the list yet (src/store/gate.ts).
-    const moving = (desks as { movingCount?: () => number }).movingCount?.() ?? 0;
-    if (moving > 0) throw new StoreMovingError(`the desks of ${moving} repo(s), maybe the desk of "${repo}",`);
+    if (matches.length === 1) return benches.get({ repoKey: matches[0].repoKey });
+    // A bench on the retry list of the move to plugin-temporal is not in the list yet (src/store/gate.ts).
+    const moving = (benches as { movingCount?: () => number }).movingCount?.() ?? 0;
+    if (moving > 0) throw new StoreMovingError(`the benches of ${moving} repo(s), maybe the bench of "${repo}",`);
     return null;
   }
 
@@ -277,13 +277,13 @@ export class MessageTools {
     }
   }
 
-  /** send_message with no slug: the message goes to the repo's desk. */
+  /** send_message with no slug: the message goes to the repo's bench. */
   private async sendToBench(repo: string, text: string, args: Record<string, unknown>): Promise<ToolText> {
     const state = await this.findBench(repo);
     if (!state) return { ok: false, text: await this.noBench(repo) };
     if (!state.canMessage) throw new BenchRefusedError(state.reason);
     const bench: BenchAddress = state.bench;
-    const attachments = await this.attachmentsOf(args, { ...bench, bench: true }, "desk");
+    const attachments = await this.attachmentsOf(args, { ...bench, bench: true }, "bench");
     if (typeof attachments === "string") return { ok: false, text: attachments };
     const { seq, message } = await this.o.benches!.send(bench, {
       text,
@@ -293,11 +293,11 @@ export class MessageTools {
     const pushed = this.o.pushBench?.(bench, message) ?? false;
     const path = bench.repo ?? repo;
     const note = pushed
-      ? `The message is queued for the desk of the repo ${path}.`
-      : `The message is queued for the desk of the repo ${path}. It waits for the Mac, and the Mac takes it after it connects.`;
+      ? `The message is queued for the bench of the repo ${path}.`
+      : `The message is queued for the bench of the repo ${path}. It waits for the Mac, and the Mac takes it after it connects.`;
     return {
       ok: true,
-      text: JSON.stringify({ seq, id: message.id, desk: { repo: path }, createdAt: message.createdAt, note }),
+      text: JSON.stringify({ seq, id: message.id, bench: { repo: path }, createdAt: message.createdAt, note }),
     };
   }
 
@@ -324,7 +324,7 @@ export class MessageTools {
     return this.readAll(repo);
   }
 
-  /** read_messages with a repo and no slug: the messages of the repo's desk after the cursor. */
+  /** read_messages with a repo and no slug: the messages of the repo's bench after the cursor. */
   private async readBench(repo: string, args: Record<string, unknown>): Promise<ToolText> {
     const state = await this.findBench(repo);
     if (!state) return { ok: false, text: await this.noBench(repo) };
@@ -335,7 +335,7 @@ export class MessageTools {
     const cursor = messages.length > 0 ? messages[messages.length - 1].seq : (after ?? 0);
     return {
       ok: true,
-      text: JSON.stringify({ desk: { repo: path }, stateAt: result.stateAt, cursor, messages }, null, 2),
+      text: JSON.stringify({ bench: { repo: path }, stateAt: result.stateAt, cursor, messages }, null, 2),
     };
   }
 
@@ -398,7 +398,7 @@ export class MessageTools {
 
   /**
    * The unread messages of every spec of this deploy (PendingForCoordinator).
-   * With no repo, the unread messages of every desk too.
+   * With no repo, the unread messages of every bench too.
    */
   private async readAll(repo: string | undefined): Promise<ToolText> {
     const end = Date.now() + this.waitMs;
@@ -410,7 +410,7 @@ export class MessageTools {
       const specs: Array<
         { repo: string | null; slug: string; stage: string; cursor: number } & ReturnType<typeof freshness>
       > = [];
-      const desks: Array<{ repo: string | null; cursor: number }> = [];
+      const benches: Array<{ repo: string | null; cursor: number }> = [];
       const messages: Array<ReturnType<typeof shown> | ReturnType<typeof shownBench>> = [];
       for (const item of listed) {
         const result = await this.o.specs.read(item, undefined, 0, true).catch(() => null);
@@ -431,12 +431,12 @@ export class MessageTools {
           if (!result || result.messages.length === 0) continue;
           const path = item.memo.repo ?? undefined;
           messages.push(...result.messages.map((m) => shownBench(m, path)));
-          desks.push({ repo: path ?? null, cursor: result.messages[result.messages.length - 1].seq });
+          benches.push({ repo: path ?? null, cursor: result.messages[result.messages.length - 1].seq });
         }
       }
       if (messages.length > 0 || Date.now() >= end) {
         messages.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-        const body = this.o.benches ? { specs, desks, messages: await this.withUrls(messages) } : { specs, messages: await this.withUrls(messages) };
+        const body = this.o.benches ? { specs, benches, messages: await this.withUrls(messages) } : { specs, messages: await this.withUrls(messages) };
         return { ok: true, text: JSON.stringify(body, null, 2) };
       }
       await sleep(Math.min(POLL_MS, Math.max(0, end - Date.now())));

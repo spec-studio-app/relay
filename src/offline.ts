@@ -79,12 +79,12 @@ export class OfflineTools implements OfflineReader {
     const text =
       `${offlineText} This list of repos is from ${repos.at}.${notice}${archivedNotice}\n${JSON.stringify(repos.repos)}` + archivedList;
     if (!this.deps.benches) return { ok: true, text };
-    // The desk of each repo, as the Mac last sent it, with the time of that state.
-    // Only the desks of the repos in the list: a desk record stays after its repo moves or leaves.
-    // With archived, the desks of the archived repos too (each one says that the repo is archived).
+    // The bench of each repo, as the Mac last sent it, with the time of that state.
+    // Only the benches of the repos in the list: a bench record stays after its repo moves or leaves.
+    // With archived, the benches of the archived repos too (each one says that the repo is archived).
     const keys = new Set(repos.repos.map((path) => repoKeyOf(path)));
     if (args.archived === true) for (const key of await this.archivedKeys()) keys.add(key);
-    const desks = (await this.deps.benches.list())
+    const benches = (await this.deps.benches.list())
       .filter((d) => keys.has(d.repoKey) && d.memo.reason !== BENCH_GONE_TEXT)
       .map((d) => ({
         repo: d.memo.repo,
@@ -97,7 +97,7 @@ export class OfflineTools implements OfflineReader {
       .sort((a, b) => (a.repo ?? "").localeCompare(b.repo ?? ""));
     return {
       ok: true,
-      text: `${text}\nThe desk of each repo, from the last state that the Mac sent (stateAt):\n${JSON.stringify(desks)}`,
+      text: `${text}\nThe bench of each repo, from the last state that the Mac sent (stateAt):\n${JSON.stringify(benches)}`,
     };
   }
 

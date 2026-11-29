@@ -43,7 +43,7 @@ test("relay-handoff-crashloop R2.S2, R2.S3: after the store opened, only the spe
   gate.setMoving([deskWorkflowId("loomis", "bbbbbbbbbbbb"), specWorkflowId("loomis", "aaaaaaaaaaaa", "late")]);
   assert.deepEqual(await gate.specs.state({ repoKey: "aaaaaaaaaaaa", slug: "busy-spec" }), { slug: "busy-spec" });
   assert.deepEqual(await gate.benches.get({ repoKey: "aaaaaaaaaaaa" }), { repoKey: "aaaaaaaaaaaa" });
-  await assert.rejects(gate.benches.get({ repoKey: "bbbbbbbbbbbb" }), (e: Error) => e instanceof StoreMovingError && /desk of the repo bbbbbbbbbbbb/.test(e.message));
+  await assert.rejects(gate.benches.get({ repoKey: "bbbbbbbbbbbb" }), (e: Error) => e instanceof StoreMovingError && /bench of the repo bbbbbbbbbbbb/.test(e.message));
   await assert.rejects(gate.specs.state({ repoKey: "aaaaaaaaaaaa", slug: "late" }), /spec late of the repo aaaaaaaaaaaa/);
   assert.equal(await gate.config.paired(), 1);
   // The desk moved: its calls work at once.

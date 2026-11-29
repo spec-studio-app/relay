@@ -241,8 +241,8 @@ test("R1.S1, R6.S1: send_message with a repo and no slug queues the message for 
     assert.equal(offline.isError, undefined, offline.content[0].text);
     const queued = json(offline);
     assert.equal(queued.seq, 1);
-    assert.deepEqual(queued.desk, { repo: REPO });
-    assert.match(queued.note, /queued for the desk of the repo .* It waits for the Mac/);
+    assert.deepEqual(queued.bench, { repo: REPO });
+    assert.match(queued.note, /queued for the bench of the repo .* It waits for the Mac/);
     const state = await h.benches.get({ repoKey: repoKeyOf(REPO) });
     assert.deepEqual(state?.mac.messages.map((m) => m.text), ["Is CI green on main?"]);
 
@@ -256,11 +256,51 @@ test("R1.S1, R6.S1: send_message with a repo and no slug queues the message for 
     const name = REPO.split("/").pop()!;
     const online = json(await callTool(t.base, accessToken, "send_message", { repo: name, text: "And the release?" }));
     assert.equal(online.seq, 2);
-    assert.equal(online.note, `The message is queued for the desk of the repo ${REPO}.`);
+    assert.equal(online.note, `The message is queued for the bench of the repo ${REPO}.`);
     const pushed = await agent.next("desk-message", (f) => f.seq === 2);
     assert.deepEqual(pushed.desk, { repoKey: repoKeyOf(REPO), repo: REPO });
     assert.equal(pushed.message.text, "And the release?");
     await agent.close();
+  } finally {
+    await t.close();
+    await h.close();
+  }
+});
+
+test("desk-levels R1.S2: send_message pushes a bench-message to an agent that sends benches, and a desk-message to an agent that sends desks", async () => {
+  const h = await harness(env);
+  const t = await h.relay();
+  try {
+    await h.benches.report(deskOf(REPO));
+    const { accessToken } = await signIn(t.base);
+    await h.startConfig();
+    const address = { repoKey: repoKeyOf(REPO), repo: REPO };
+
+    const bench = await connectAgent(t.base, AGENT_SECRET, HELLO());
+    await bench.next("welcome");
+    bench.send({ type: "benches", benches: [deskOf(REPO)] });
+    await eventually(async () => t.relay.hub.benchesConnected);
+    const first = json(await callTool(t.base, accessToken, "send_message", { repo: REPO, text: "To a bench agent." }));
+    assert.deepEqual(first.bench, { repo: REPO });
+    const pushed = await bench.next("bench-message");
+    assert.deepEqual(pushed.bench, address);
+    assert.deepEqual(pushed.message.bench, address);
+    assert.equal(pushed.message.text, "To a bench agent.");
+    bench.send({ type: "bench-delivered", bench: address, seq: pushed.seq });
+    await eventually(async () => (await h.benches.get(address))?.mac.messages.length === 0);
+    await bench.close();
+
+    const desk = await connectAgent(t.base, AGENT_SECRET, HELLO());
+    await desk.next("welcome");
+    desk.send({ type: "desks", desks: [deskOf(REPO)] });
+    await eventually(async () => t.relay.hub.benchesConnected);
+    json(await callTool(t.base, accessToken, "send_message", { repo: REPO, text: "To a desk agent." }));
+    const old = await desk.next("desk-message");
+    assert.deepEqual(old.desk, address);
+    assert.deepEqual(old.message.desk, address);
+    assert.equal(old.message.text, "To a desk agent.");
+    assert.equal(desk.frames.some((f) => f.type === "bench-message"), false);
+    await desk.close();
   } finally {
     await t.close();
     await h.close();
@@ -292,10 +332,10 @@ test("R1.S3: send_message to a repo with no desk fails with a text that names th
     const { accessToken } = await signIn(t.base);
     const result = await callTool(t.base, accessToken, "send_message", { repo: "nope", text: "Hello" });
     assert.equal(result.isError, true);
-    assert.equal(result.content[0].text, 'The relay has no desk for the repo "nope". Call list_repos for the repo paths.');
+    assert.equal(result.content[0].text, 'The relay has no bench for the repo "nope". Call list_repos for the repo paths.');
     const read = await callTool(t.base, accessToken, "read_messages", { repo: "nope" });
     assert.equal(read.isError, true);
-    assert.match(read.content[0].text, /no desk for the repo "nope"/);
+    assert.match(read.content[0].text, /no bench for the repo "nope"/);
   } finally {
     await t.close();
     await h.close();
@@ -406,7 +446,7 @@ test("review: by name, an active desk wins over an archived desk with the same n
     await eventually(async () => (await h.benches.list()).some((d) => d.memo.repo === activePath && d.memo.canMessage));
     const sent = await callTool(t.base, accessToken, "send_message", { repo: name, text: "Is CI green?" });
     assert.equal(sent.isError, undefined, sent.content[0].text);
-    assert.equal(json(sent).desk.repo, activePath);
+    assert.equal(json(sent).bench.repo, activePath);
     assert.equal((await h.benches.get({ repoKey: repoKeyOf(activePath) }))?.mac.messages.length, 1);
     assert.equal((await h.benches.get({ repoKey: repoKeyOf(archivedPath) }))?.mac.messages.length, 0);
 
@@ -442,7 +482,7 @@ test("R4.S1, R4.S3: read_messages gives the desk's replies by repo, and with the
     const { accessToken } = await signIn(t.base);
     const all = json(await callTool(t.base, accessToken, "read_messages", {}));
     assert.deepEqual(
-      all.messages.map((m: any) => [m.text, m.desk ?? false, m.repo ?? m.spec?.repo]),
+      all.messages.map((m: any) => [m.text, m.bench ?? false, m.repo ?? m.spec?.repo]),
       [
         ["CI is green on main.", true, REPO],
         ["The themes are done.", false, REPO],
@@ -450,14 +490,14 @@ test("R4.S1, R4.S3: read_messages gives the desk's replies by repo, and with the
     );
     assert.equal(all.messages[0].spec, undefined);
     assert.equal(all.messages[0].replyTo, "abc");
-    assert.deepEqual(all.desks, [{ repo: REPO, cursor: 1 }]);
+    assert.deepEqual(all.benches, [{ repo: REPO, cursor: 1 }]);
     assert.deepEqual(all.specs.map((s: any) => s.slug), ["themes"]);
 
     // By repo and no slug: the desk's messages after the cursor, read or not.
     const desk = json(await callTool(t.base, accessToken, "read_messages", { repo: REPO }));
-    assert.deepEqual(desk.desk, { repo: REPO });
+    assert.deepEqual(desk.bench, { repo: REPO });
     assert.equal(desk.cursor, 1);
-    assert.deepEqual(desk.messages.map((m: any) => [m.seq, m.id, m.text, m.replyTo, m.desk, m.repo]), [
+    assert.deepEqual(desk.messages.map((m: any) => [m.seq, m.id, m.text, m.replyTo, m.bench, m.repo]), [
       [1, "d1", "CI is green on main.", "abc", true, REPO],
     ]);
     // After the cursor, the read waits for a new reply.
@@ -494,11 +534,11 @@ test("R4.S4, R4.S5: upload_attachment with no slug stores the file in the desk's
     const specFile = json(await callTool(t.base, accessToken, "upload_attachment", { repo: REPO, slug: "files", filename: "a.txt", contentType: "text/plain", base64 }));
     const toDesk = await callTool(t.base, accessToken, "send_message", { repo: REPO, text: "x", attachments: [specFile.objectKey] });
     assert.equal(toDesk.isError, true);
-    assert.match(toDesk.content[0].text, /for this desk/);
+    assert.match(toDesk.content[0].text, /for this bench/);
     // No desk: no upload.
     const none = await callTool(t.base, accessToken, "upload_attachment", { repo: "/Users/me/none", filename: "a.txt", contentType: "text/plain", base64 });
     assert.equal(none.isError, true);
-    assert.match(none.content[0].text, /no desk for the repo/);
+    assert.match(none.content[0].text, /no bench for the repo/);
   } finally {
     await t.close();
     await h.close();

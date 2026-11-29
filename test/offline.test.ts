@@ -304,7 +304,7 @@ test("R5.S3: offline list_repos also lists each desk with the time of its last s
       type: "desks",
       desks: [
         { repoKey: repoKeyOf(REPO), repo: REPO, open: true, turn: { turn: "idle", needsYou: false }, canMessage: true, reason: null },
-        { repoKey: repoKeyOf(OTHER), repo: OTHER, open: false, turn: null, canMessage: false, reason: "Claude AI cannot message this desk. The user can turn it on in Spec Studio, Settings, Remote Relay." },
+        { repoKey: repoKeyOf(OTHER), repo: OTHER, open: false, turn: null, canMessage: false, reason: "Claude AI cannot message this bench. The user can turn it on in Spec Studio, Settings, Remote Relay." },
       ],
     });
     await eventually(async () => (await h.benches.list()).filter((d) => d.memo.stateAt).length === 2);
@@ -330,7 +330,7 @@ test("R5.S3: offline list_repos also lists each desk with the time of its last s
     });
     assert.equal(byRepo.get(OTHER)?.open, false);
     assert.equal(byRepo.get(OTHER)?.canMessage, false);
-    assert.match(String(byRepo.get(OTHER)?.reason), /cannot message this desk/);
+    assert.match(String(byRepo.get(OTHER)?.reason), /cannot message this bench/);
     for (const d of parsed) assert.ok(!Number.isNaN(Date.parse(String(d.stateAt))));
     // R5.S4: list_specs shows no desk.
     const specs = await callTool(t.base, accessToken, "list_specs");
