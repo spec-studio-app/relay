@@ -75,10 +75,10 @@ test("relay-stuck-desks R5.S2, R6.S1, R6.S3: one desk that did not move does not
     assert.match(error.text, new RegExp(`${A}: The relay moves the desk of the repo ${A} to plugin-temporal`));
     assert.doesNotMatch(error.text, new RegExp(B));
     // R5.S2: the log line names the desk and the reason.
-    const line = await eventually(async () => t.logs.find((e) => e.event === "desks_failed"));
+    const line = await eventually(async () => t.logs.find((e) => e.event === "benches_failed"));
     assert.equal(line.failed, 1);
-    assert.match(String(line.desks), new RegExp(`^${A}: The relay moves the desk of the repo ${A}`));
-    assert.doesNotMatch(String(line.desks), new RegExp(B));
+    assert.match(String(line.benches), new RegExp(`^${A}: The relay moves the desk of the repo ${A}`));
+    assert.doesNotMatch(String(line.benches), new RegExp(B));
 
     // R6.S3: a new desk of repo C saves beside the stuck one.
     agent.send({ type: "desks", desks: [desk(REPO_A), desk(REPO_B), desk(REPO_C)] });
