@@ -195,7 +195,7 @@ export async function openPluginStore(
     for (let attempt = 0; ; attempt++) {
       let tryAgain: boolean;
       try {
-        const result = await moveOpenWorkflows(handoff);
+        const result = await moveOpenWorkflows(handoff, pending as Array<{ workflowId: string; kind: "spec" | "desk" | "config" }>);
         closedDuringMove.push(...(result?.closedIds ?? []));
         pending = result?.failed ?? [];
         o.moving?.(pending.map((w) => w.workflowId));
@@ -250,7 +250,7 @@ export async function openPluginStore(
       if (closed) return;
       try {
         if (pending.length > 0) {
-          const result = await moveOpenWorkflows(handoff);
+          const result = await moveOpenWorkflows(handoff, pending as Array<{ workflowId: string; kind: "spec" | "desk" | "config" }>);
           pending = result?.failed ?? [];
           o.moving?.(pending.map((w) => w.workflowId));
           unwritten.push(...(result?.closedIds ?? []));

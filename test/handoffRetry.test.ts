@@ -9,14 +9,16 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestWorkflowEnvironment } from "@temporalio/testing";
+import { Worker } from "@temporalio/worker";
+import { fileURLToPath } from "node:url";
 import { loadConfig } from "../src/config.js";
 import type { LogEntry } from "../src/log.js";
 import { pairCodeHash } from "../src/pairing.js";
 import { specAddress } from "../src/store/address.js";
 import { STORE_MOVING_TEXT, StoreMovingError } from "../src/store/errors.js";
-import { deskWorkflowId, relayConfigWorkflowId } from "../src/rules/types.js";
+import { deskWorkflowId, relayConfigWorkflowId, specWorkflowId } from "../src/rules/types.js";
 import { serve, type ServingRelay } from "../src/serve.js";
-import { eventually, harness, newKeysText, startTestServer, BCRYPT_FOR_CONFIG, type Harness } from "./oldTemporal.js";
+import { eventually, harness, newKeysText, startTestServer, whenAnswered, BCRYPT_FOR_CONFIG, type Harness } from "./oldTemporal.js";
 import { skipWithoutBundled, testPluginDir } from "./storeHarness.js";
 import { freePort } from "./plugin.js";
 
@@ -118,7 +120,8 @@ test("relay-handoff-crashloop R1.S2, R2.S2, R2.S3, R3.S1, R4.S1: a desk that fai
     assert.ok(logs.some((e) => e.event === "handoff_retry_scheduled" && e.configMoved === true));
 
     // R2.S2: the spec that moved works at once.
-    assert.equal((await relay.gate.specs.state(busy))?.spec.slug, "busy-spec");
+    // A moved spec can be slow to answer for some seconds (README): the old worker can take its first task.
+    assert.equal((await whenAnswered(() => relay!.gate.specs.state(busy)))?.spec.slug, "busy-spec");
     assert.ok(await relay.gate.config.verifyAgent(sha(AGENT_SECRET)), "the paired Mac stays paired");
 
     // R4.S1: the desk moves at the next retry, and then works. (R2.S3 is in test/gate.test.ts too:
@@ -216,6 +219,82 @@ test("relay-handoff-crashloop review: an error of the whole move (Temporal does 
     assert.equal(await typeOf(h, relayConfigWorkflowId(h.deployId), "config"), "SpecStudioEntity");
     assert.ok(await relay.gate.config.verifyAgent(sha(AGENT_SECRET)));
   } finally {
+    await relay?.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("relay-stuck-desks R2.S1, R2.S2: a stuck desk that the owner terminates leaves the retry list, and the Mac's next desks frame rebuilds it", { skip }, async () => {
+  const h = await harness(env!, { keysText: newKeysText() });
+  const dataDir = mkdtempSync(join(tmpdir(), "relay-retry-"));
+  const logs: LogEntry[] = [];
+  let relay: ServingRelay | null = null;
+  try {
+    await oldRelay(h);
+    const other = specAddress(OTHER_REPO, "x").repoKey;
+    const stuckId = deskWorkflowId(h.deployId, other);
+    // The desk never moves: as on Loomis, where its workflow task stays in a failed state.
+    ({ relay } = await start(h, logs, dataDir, async (w) => {
+      if (w.workflowId === stuckId) throw new Error("Workflow Update failed: 9 FAILED_PRECONDITION: Unable to perform workflow execution update due to Workflow Task in failed state.");
+    }));
+    await relay.ready;
+    const failed = logs.find((e) => e.event === "handoff_failed" && e.workflowId === stuckId);
+    assert.equal(failed?.stuck, true, "the line says that the move cannot succeed");
+    assert.ok(relay.gate.movingIds().includes(stuckId));
+    await assert.rejects(relay.gate.desks.get({ repoKey: other }), new RegExp(`desk of the repo ${other}`));
+
+    // The owner terminates the old desk's run.
+    await h.clients.data.workflow.getHandle(stuckId).terminate("relay-stuck-desks test: rebuild from the Mac");
+
+    // R2.S1: the next retry logs handoff_closed, and the gate releases the desk.
+    await eventually(async () => logs.some((e) => e.event === "handoff_closed" && e.workflowId === stuckId), 30_000);
+    await eventually(async () => !relay!.gate.movingIds().includes(stuckId), 10_000);
+    // R2.S2: the retries end.
+    await eventually(async () => logs.some((e) => e.event === "handoff_retry_done"), 30_000);
+    const done = logs.findIndex((e) => e.event === "handoff_retry_done");
+    assert.ok(!logs.slice(done).some((e) => e.event === "handoff_retry_scheduled"), "no retry after handoff_retry_done");
+
+    // The Mac's next desks frame saves the desk in the plugin, and Claude AI reads it.
+    await relay.gate.desks.report({ repoKey: other, repo: OTHER_REPO, open: true, turn: null, canMessage: true, reason: null });
+    const desk = await relay.gate.desks.get({ repoKey: other });
+    assert.equal(desk?.desk.repo, OTHER_REPO);
+    assert.equal(desk?.canMessage, true);
+    assert.equal(await typeOf(h, stuckId), "SpecStudioEntity");
+    assert.ok(!logs.some((e) => e.event === "handoff_failed" && e.workflowId === stuckId && logs.indexOf(e) > logs.findIndex((x) => x.event === "handoff_closed")));
+  } finally {
+    await relay?.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("relay-stuck-desks R4.S1: another worker on the task queue that fails the old tasks does not stop the move", { skip }, async () => {
+  const h = await harness(env!, { keysText: newKeysText() });
+  const dataDir = mkdtempSync(join(tmpdir(), "relay-retry-"));
+  const logs: LogEntry[] = [];
+  let relay: ServingRelay | null = null;
+  let foreign: Worker | null = null;
+  let foreignRun: Promise<void> = Promise.resolve();
+  try {
+    await oldRelay(h);
+    // A worker with no old workflow type, as the plugin's Go worker during a retry. Its own
+    // build ID: one process cannot run two unversioned workers on one task queue.
+    foreign = await Worker.create({
+      connection: env!.nativeConnection,
+      namespace: "default",
+      taskQueue: h.taskQueue,
+      buildId: "foreign-worker",
+      workflowsPath: fileURLToPath(new URL("./foreignWorkflows.js", import.meta.url)),
+    });
+    foreignRun = foreign.run();
+    const busy = specAddress(REPO, "busy-spec");
+    const busyId = specWorkflowId(h.deployId, busy.repoKey, busy.slug);
+    ({ relay } = await start(h, logs, dataDir, () => {}));
+    await relay.ready;
+    await eventually(async () => (await typeOf(h, busyId)) === "SpecStudioEntity", 60_000);
+    assert.ok(!logs.some((e) => e.event === "handoff_failed" && e.workflowId === busyId), JSON.stringify(logs.filter((e) => e.event === "handoff_failed")));
+  } finally {
+    if (foreign?.getState() === "RUNNING") foreign.shutdown();
+    await foreignRun.catch(() => undefined);
     await relay?.close();
     rmSync(dataDir, { recursive: true, force: true });
   }

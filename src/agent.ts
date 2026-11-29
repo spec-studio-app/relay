@@ -96,6 +96,34 @@ function storeText(error: unknown, fallback: string): string {
   return error instanceof StoreUnavailableError ? error.message : fallback;
 }
 
+/** The longest reason in a log line. */
+const REASON_MAX = 500;
+
+/**
+ * The reason of a failed store call for the log: the error's message, the
+ * store's own reason (the plugin's text) and the causes. Store and plugin
+ * errors hold no payload: no spec text and no message text.
+ */
+export function failureReason(error: unknown): string {
+  const parts: string[] = [];
+  let e: unknown = error;
+  for (let depth = 0; e && depth < 6; depth++) {
+    const message = e instanceof Error ? e.message : String(e);
+    if (message && !parts.includes(message)) parts.push(message);
+    const reason = (e as { reason?: unknown }).reason;
+    if (typeof reason === "string" && reason && !parts.includes(reason)) parts.push(reason);
+    e = e instanceof Error ? (e as Error & { cause?: unknown }).cause : undefined;
+  }
+  return (parts.join(": ") || "unknown error").slice(0, REASON_MAX);
+}
+
+/** The desks error for the Mac: the desks that did not save, with the text that the Mac shows for each. */
+export function desksErrorText(failed: Array<{ repoKey: string; error: unknown }>): string {
+  const which = failed.length === 1 ? "the desk of 1 repo" : `the desks of ${failed.length} repos`;
+  const items = failed.map((f) => `${f.repoKey}: ${storeText(f.error, "The store did not save it.")}`);
+  return `The relay cannot save ${which} now. ${items.join("; ")}`.slice(0, 2000);
+}
+
 export interface CallResult {
   ok: boolean;
   text: string;
@@ -738,7 +766,7 @@ export class AgentHub {
     // Each desk's frames apply in order (the desks frame and desk-sync).
     const saved = reports.map(
       (report) =>
-        new Promise<boolean>((resolve) =>
+        new Promise<{ repoKey: string; error: unknown } | null>((resolve) =>
           this.chain(deskChainKey(report), async () => {
             try {
               // A newer desks frame left the repo out: the desk is gone or archived, not open.
@@ -748,9 +776,9 @@ export class AgentHub {
                   ? report
                   : { repoKey: report.repoKey, repo: report.repo, open: false, turn: null, canMessage: false, reason: this.leftOutReason(report.repoKey) },
               ]);
-              resolve(true);
-            } catch {
-              resolve(false);
+              resolve(null);
+            } catch (error) {
+              resolve({ repoKey: report.repoKey, error });
             }
           }),
         ),
@@ -767,33 +795,36 @@ export class AgentHub {
         Promise.all(
           stale.map(
             (d) =>
-              new Promise<boolean>((resolve) =>
+              new Promise<{ repoKey: string; error: unknown } | null>((resolve) =>
                 this.chain(deskChainKey({ repoKey: d.repoKey }), async () => {
                   // A newer desks frame listed the repo again: the desk is not gone.
                   if (this.lastDesksListed.has(d.repoKey)) {
-                    resolve(true);
+                    resolve(null);
                     return;
                   }
                   const reason = this.leftOutReason(d.repoKey);
                   if (d.reason === reason) {
-                    resolve(true);
+                    resolve(null);
                     return;
                   }
                   try {
                     await desks.report([{ repoKey: d.repoKey, repo: d.repo ?? "", open: false, turn: null, canMessage: false, reason }]);
-                    resolve(true);
-                  } catch {
-                    resolve(false);
+                    resolve(null);
+                  } catch (error) {
+                    resolve({ repoKey: d.repoKey, error });
                   }
                 }),
               ),
           ),
         ),
       );
-    void Promise.all([Promise.all(saved), gone]).then(async ([results]) => {
-      if (results.some((ok) => !ok)) {
-        this.options.log({ event: "desks_failed" });
-        this.send(ws, { type: "error", frame: "desks", text: "The relay cannot save the desks now." });
+    void Promise.all([Promise.all(saved), gone]).then(async ([results, goneResults]) => {
+      // Each desk saved on its own chain: only the desks that failed are in the error.
+      const failed = [...results, ...goneResults].filter((r): r is { repoKey: string; error: unknown } => r !== null);
+      if (failed.length > 0) {
+        const items = failed.map((f) => `${f.repoKey}: ${failureReason(f.error)}`);
+        this.options.log({ event: "desks_failed", failed: failed.length, desks: items.join("; ").slice(0, 4 * REASON_MAX) });
+        this.send(ws, { type: "error", frame: "desks", text: desksErrorText(failed) });
       }
       if (ws.readyState === WebSocket.OPEN) await this.pushPendingDesks(ws, 0);
     });
@@ -840,7 +871,7 @@ export class AgentHub {
         await desks.sync(desk, lines);
         this.send(ws, { type: "desk-synced", desk: wireDesk(desk), line });
       } catch (error) {
-        this.options.log({ event: "desk_sync_failed" });
+        this.options.log({ event: "desk_sync_failed", repoKey: desk.repoKey, reason: failureReason(error) });
         this.send(ws, { type: "desk-synced", desk: wireDesk(desk), line, error: storeText(error, "The relay cannot apply the lines now.") });
       }
     });
@@ -978,7 +1009,7 @@ export class AgentHub {
         });
         this.send(ws, { type: "synced", spec: wireSpec(spec), linesInStore: true, line: result.line });
       } catch (error) {
-        this.options.log({ event: "sync_failed" });
+        this.options.log({ event: "sync_failed", repoKey: spec.repoKey, slug: spec.slug, linesInStore: true, reason: failureReason(error) });
         this.send(ws, { type: "synced", spec: wireSpec(spec), linesInStore: true, line: 0, error: storeText(error, "The relay cannot read the lines from the store now.") });
       }
     });
@@ -1018,7 +1049,7 @@ export class AgentHub {
         });
         this.send(ws, { type: "synced", spec: wireSpec(spec), line });
       } catch (error) {
-        this.options.log({ event: "sync_failed" });
+        this.options.log({ event: "sync_failed", repoKey: spec.repoKey, slug: spec.slug, reason: failureReason(error) });
         this.send(ws, { type: "synced", spec: wireSpec(spec), line, error: storeText(error, "The relay cannot apply the lines now.") });
       }
     });
