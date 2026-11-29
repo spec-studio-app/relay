@@ -1,5 +1,5 @@
 // The errors of a store. Both stores throw the same ones.
-import { CLOSING_TEXT, DESK_OFF_TEXT, DROPPED_TEXT } from "../rules/types.js";
+import { CLOSING_TEXT, BENCH_OFF_TEXT, DROPPED_TEXT } from "../rules/types.js";
 
 export class TimeoutError extends Error {
   constructor() {
@@ -27,17 +27,17 @@ export class SpecDroppedError extends Error {
   }
 }
 
-/** The relay has no record of the repo's desk: the agent never sent it. */
-export class DeskNotFoundError extends Error {
+/** The relay has no record of the repo's bench: the agent never sent it. */
+export class BenchNotFoundError extends Error {
   constructor() {
     super("The relay has no desk for this repo.");
   }
 }
 
-/** Claude AI cannot message the desk. The message is the desk's reason. */
-export class DeskRefusedError extends Error {
+/** Claude AI cannot message the bench. The message is the bench's reason. */
+export class BenchRefusedError extends Error {
   constructor(reason: string | null) {
-    super(reason || DESK_OFF_TEXT);
+    super(reason || BENCH_OFF_TEXT);
   }
 }
 
@@ -59,7 +59,7 @@ export const STORE_MOVING_TEXT = "The relay moves its workflows to plugin-tempor
 
 /**
  * The relay moves its workflows to plugin-temporal (src/handoff/): the whole
- * store before the relay-config workflow moved, then one spec or desk that is
+ * store before the relay-config workflow moved, then one spec or bench that is
  * still on the retry list. The tools answer it as they answer a store that is down.
  */
 export class StoreMovingError extends StoreUnavailableError {

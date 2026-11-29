@@ -71,7 +71,7 @@ export interface Harness {
   taskQueue: string;
   bucket: MemoryBucket;
   mirror: Mirror;
-  desks: DeskMirror;
+  benches: DeskMirror;
   configStore: ConfigStore;
   logs: LogEntry[];
   /** Start the relay-config workflow with this pairing code. */
@@ -151,7 +151,7 @@ export async function harness(
     bucket,
     logs,
     mirror,
-    desks,
+    benches: desks,
     configStore,
     startConfig,
     async relay(relayOptions = {}) {
@@ -163,18 +163,18 @@ export async function harness(
         testAgentPaired = true;
       }
       return startRelay({
-        agentBackend: storeAgentBackend({ specs: mirror, desks, config: configStore, attachments }),
-        offline: new OfflineTools({ specs: mirror, desks, config: configStore }),
+        agentBackend: storeAgentBackend({ specs: mirror, benches: desks, config: configStore, attachments }),
+        offline: new OfflineTools({ specs: mirror, benches: desks, config: configStore }),
         oauthStore: storeOAuthStore(configStore),
         mcpBodyLimit: mcpBodyLimit(maxBytes),
         codecDataKeys: keys.data,
         localTools: (hub) =>
           new MessageTools({
             specs: mirror,
-            desks,
+            benches: desks,
             attachments,
             push: (spec, message) => hub.pushMessage(spec, message),
-            pushDesk: (desk, message) => hub.pushDeskMessage(desk, message),
+            pushBench: (bench, message) => hub.pushBenchMessage(bench, message),
             waitMs: options.readWaitMs ?? 1500,
             lastSyncAt: () => lastSyncAt(mirror),
             archivedRepos: async () => (await configStore.archivedRepos())?.repos ?? null,

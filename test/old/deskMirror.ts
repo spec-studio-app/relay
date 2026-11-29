@@ -22,18 +22,19 @@ import { boundFor } from "../../src/handoff/bound.js";
 import {
   DEFAULT_UPDATE_LIMIT,
   deskWorkflowId,
-  initialDeskState,
+  initialBenchState,
   type Attachment,
-  type DeskAddress,
-  type DeskMemo,
-  type DeskMessage,
-  type DeskReport,
-  type DeskState,
+  type BenchAddress,
+  type BenchMemo,
+  type BenchMessage,
+  type BenchReport,
+  type BenchState,
+  type OldDeskState,
 } from "../../src/rules/types.js";
-import { DESK_REFUSED_TYPE, type DeskListFilter, type DeskReadResult, type DeskSyncLine, type DeskSyncResult } from "../../src/rules/deskRules.js";
+import { BENCH_REFUSED_TYPE, type BenchListFilter, type BenchReadResult, type BenchSyncLine, type BenchSyncResult } from "../../src/rules/benchRules.js";
 import { DESK_WORKFLOW_TYPE, SA } from "../../src/handoff/searchAttributes.js";
-import { DeskNotFoundError, DeskRefusedError, TimeoutError } from "../../src/store/errors.js";
-import type { DeskStore, ListedDesk } from "../../src/store/types.js";
+import { BenchNotFoundError, BenchRefusedError, TimeoutError } from "../../src/store/errors.js";
+import type { BenchStore, ListedBench } from "../../src/store/types.js";
 import { UPDATE_TIMEOUT_MS } from "./mirror.js";
 
 export interface DeskMirrorOptions {
@@ -57,7 +58,13 @@ function quote(text: string): string {
   return `'${text.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
 }
 
-export class DeskMirror implements DeskStore {
+/** The state in the shape of the old desk workflow (`desk` in place of `bench`): what a workflow of the old relay holds. */
+function oldShape(s: BenchState): OldDeskState {
+  const { bench, mac, coordinator, ...rest } = s;
+  return { ...rest, desk: bench, mac: { ...mac, messages: [] }, coordinator: { ...coordinator, messages: [] } };
+}
+
+export class DeskMirror implements BenchStore {
   constructor(private readonly o: DeskMirrorOptions) {}
 
   private now(): string {
@@ -77,18 +84,18 @@ export class DeskMirror implements DeskStore {
   }
 
   /** The start of a desk's workflow, for an update that makes the desk when it has none. */
-  private startOperation(desk: DeskAddress) {
+  private startOperation(desk: BenchAddress) {
     return new WithStartWorkflowOperation(deskWorkflow, {
       workflowId: this.id(desk.repoKey),
       taskQueue: this.o.taskQueue,
-      args: [initialDeskState(this.o.deployId, desk, this.o.updateLimit ?? DEFAULT_UPDATE_LIMIT)],
+      args: [oldShape(initialBenchState(this.o.deployId, desk, this.o.updateLimit ?? DEFAULT_UPDATE_LIMIT))],
       workflowIdConflictPolicy: "USE_EXISTING",
       // A desk's workflow never completes by itself; a failed or terminated run may start again.
       workflowIdReusePolicy: "ALLOW_DUPLICATE",
     });
   }
 
-  async report(report: DeskReport): Promise<void> {
+  async report(report: BenchReport): Promise<void> {
     const desk = { repoKey: report.repoKey, repo: report.repo };
     const input = { repo: report.repo, open: report.open, turn: report.turn, canMessage: report.canMessage, reason: report.reason };
     await withTimeout(
@@ -100,7 +107,7 @@ export class DeskMirror implements DeskStore {
     );
   }
 
-  async sync(desk: DeskAddress, lines: DeskSyncLine[]): Promise<DeskSyncResult> {
+  async sync(desk: BenchAddress, lines: BenchSyncLine[]): Promise<BenchSyncResult> {
     return withTimeout(
       this.o.client.workflow.executeUpdateWithStart(deskSyncUpdate, {
         args: [{ lines, at: this.now(), ...(desk.repo ? { repo: desk.repo } : {}) }, this.bound(desk)],
@@ -110,7 +117,7 @@ export class DeskMirror implements DeskStore {
     );
   }
 
-  async get(desk: { repoKey: string }): Promise<DeskState | null> {
+  async get(desk: { repoKey: string }): Promise<BenchState | null> {
     try {
       return await this.handle(desk).query(deskStateQuery);
     } catch (error) {
@@ -123,13 +130,13 @@ export class DeskMirror implements DeskStore {
     try {
       return await withTimeout(run(), ms);
     } catch (error) {
-      if (error instanceof WorkflowNotFoundError) throw new DeskNotFoundError();
+      if (error instanceof WorkflowNotFoundError) throw new BenchNotFoundError();
       const cause = (error as { cause?: unknown }).cause;
-      if (error instanceof WorkflowUpdateFailedError && cause instanceof ApplicationFailure && cause.type === DESK_REFUSED_TYPE) {
-        throw new DeskRefusedError(cause.message);
+      if (error instanceof WorkflowUpdateFailedError && cause instanceof ApplicationFailure && cause.type === BENCH_REFUSED_TYPE) {
+        throw new BenchRefusedError(cause.message);
       }
-      if (cause instanceof WorkflowNotFoundError) throw new DeskNotFoundError();
-      if (/not found|already completed/i.test(String((error as Error).message))) throw new DeskNotFoundError();
+      if (cause instanceof WorkflowNotFoundError) throw new BenchNotFoundError();
+      if (/not found|already completed/i.test(String((error as Error).message))) throw new BenchNotFoundError();
       throw error;
     }
   }
@@ -137,7 +144,7 @@ export class DeskMirror implements DeskStore {
   send(
     desk: { repoKey: string },
     input: { text: string; replyTo?: string; attachments?: Attachment[] },
-  ): Promise<{ seq: number; message: DeskMessage }> {
+  ): Promise<{ seq: number; message: BenchMessage }> {
     return this.update(() =>
       this.handle(desk).executeUpdate(deskSendUpdate, { args: [{ ...input, id: randomUUID(), at: this.now() }, this.bound(desk)] }),
     );
@@ -149,7 +156,7 @@ export class DeskMirror implements DeskStore {
     );
   }
 
-  read(desk: { repoKey: string }, after: number | undefined, waitMs: number, unreadOnly = false): Promise<DeskReadResult> {
+  read(desk: { repoKey: string }, after: number | undefined, waitMs: number, unreadOnly = false): Promise<BenchReadResult> {
     return this.update(
       () => this.handle(desk).executeUpdate(deskReadUpdate, { args: [{ after, waitMs, unreadOnly }, this.bound(desk)] }),
       waitMs + UPDATE_TIMEOUT_MS,
@@ -157,7 +164,7 @@ export class DeskMirror implements DeskStore {
   }
 
   /** The desks of this deploy from visibility (eventually consistent). */
-  async list(filter: DeskListFilter = {}): Promise<ListedDesk[]> {
+  async list(filter: BenchListFilter = {}): Promise<ListedBench[]> {
     const parts = [
       `WorkflowType = ${quote(DESK_WORKFLOW_TYPE)}`,
       `RelayDeployId = ${quote(this.o.deployId)}`,
@@ -166,12 +173,12 @@ export class DeskMirror implements DeskStore {
     if (filter.repoKey) parts.push(`RepoKey = ${quote(filter.repoKey)}`);
     if (filter.pendingForMac) parts.push(`PendingForMac = true`);
     if (filter.pendingForCoordinator) parts.push(`PendingForCoordinator = true`);
-    const out: ListedDesk[] = [];
+    const out: ListedBench[] = [];
     const seen = new Set<string>();
     for await (const wf of this.o.client.workflow.list({ query: parts.join(" AND ") })) {
       if (seen.has(wf.workflowId)) continue;
       seen.add(wf.workflowId);
-      const memo = wf.memo?.desk as DeskMemo | undefined;
+      const memo = wf.memo?.desk as BenchMemo | undefined;
       if (!memo) continue;
       out.push({ repoKey: String(wf.typedSearchAttributes.get(SA.RepoKey) ?? ""), memo });
     }

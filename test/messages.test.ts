@@ -5,7 +5,7 @@ type TestWorkflowEnvironment = { teardown(): Promise<void> };
 import { eventually, harness, startTestServer } from "./storeHarness.js";
 import { AGENT_SECRET, callTool, connectAgent, mcpRequest, signIn } from "./helpers.js";
 import { repoKeyOf, specAddress } from "../src/store/address.js";
-import { DESK_ARCHIVED_REFUSAL, DESK_ARCHIVED_TEXT, DESK_GONE_TEXT, DESK_OFF_TEXT } from "../src/rules/types.js";
+import { BENCH_ARCHIVED_REFUSAL, BENCH_ARCHIVED_TEXT, BENCH_GONE_TEXT, BENCH_OFF_TEXT } from "../src/rules/types.js";
 
 let env: TestWorkflowEnvironment;
 before(async () => {
@@ -234,7 +234,7 @@ test("R1.S1, R6.S1: send_message with a repo and no slug queues the message for 
   const h = await harness(env);
   const t = await h.relay();
   try {
-    await h.desks.report(deskOf(REPO));
+    await h.benches.report(deskOf(REPO));
     const { accessToken } = await signIn(t.base);
     // No agent: the message waits for the Mac.
     const offline = await callTool(t.base, accessToken, "send_message", { repo: REPO, text: "Is CI green on main?" });
@@ -243,7 +243,7 @@ test("R1.S1, R6.S1: send_message with a repo and no slug queues the message for 
     assert.equal(queued.seq, 1);
     assert.deepEqual(queued.desk, { repo: REPO });
     assert.match(queued.note, /queued for the desk of the repo .* It waits for the Mac/);
-    const state = await h.desks.get({ repoKey: repoKeyOf(REPO) });
+    const state = await h.benches.get({ repoKey: repoKeyOf(REPO) });
     assert.deepEqual(state?.mac.messages.map((m) => m.text), ["Is CI green on main?"]);
 
     // A desk-capable agent gets the next message at once.
@@ -272,13 +272,13 @@ test("R1.S2: a slug still means the spec, and not the desk", async () => {
   const t = await h.relay();
   try {
     await synced(h, "themes");
-    await h.desks.report(deskOf(REPO));
+    await h.benches.report(deskOf(REPO));
     const { accessToken } = await signIn(t.base);
     const sent = await callTool(t.base, accessToken, "send_message", { repo: REPO, slug: "themes", text: "For the spec." });
     assert.equal(sent.isError, undefined, sent.content[0].text);
     assert.deepEqual(json(sent).spec, { repo: REPO, slug: "themes" });
     assert.equal((await h.mirror.state(specAddress(REPO, "themes")))?.mac.messages.length, 1);
-    assert.equal((await h.desks.get({ repoKey: repoKeyOf(REPO) }))?.mac.messages.length, 0);
+    assert.equal((await h.benches.get({ repoKey: repoKeyOf(REPO) }))?.mac.messages.length, 0);
   } finally {
     await t.close();
     await h.close();
@@ -306,16 +306,16 @@ test("R2.S2, R2.S5: send_message to a desk that Claude AI cannot message fails w
   const h = await harness(env);
   const t = await h.relay();
   try {
-    await h.desks.report(deskOf(REPO, { canMessage: false, reason: DESK_OFF_TEXT }));
+    await h.benches.report(deskOf(REPO, { canMessage: false, reason: BENCH_OFF_TEXT }));
     const { accessToken } = await signIn(t.base);
     const off = await callTool(t.base, accessToken, "send_message", { repo: REPO, text: "Hello" });
     assert.equal(off.isError, true);
-    assert.equal(off.content[0].text, DESK_OFF_TEXT);
-    await h.desks.report(deskOf(REPO, { canMessage: false, reason: "Sync is off for this repo on the Mac." }));
+    assert.equal(off.content[0].text, BENCH_OFF_TEXT);
+    await h.benches.report(deskOf(REPO, { canMessage: false, reason: "Sync is off for this repo on the Mac." }));
     const sync = await callTool(t.base, accessToken, "send_message", { repo: REPO, text: "Hello" });
     assert.equal(sync.isError, true);
     assert.equal(sync.content[0].text, "Sync is off for this repo on the Mac.");
-    assert.equal((await h.desks.get({ repoKey: repoKeyOf(REPO) }))?.mac.messages.length, 0);
+    assert.equal((await h.benches.get({ repoKey: repoKeyOf(REPO) }))?.mac.messages.length, 0);
   } finally {
     await t.close();
     await h.close();
@@ -332,44 +332,44 @@ test("a desks frame that leaves out an archived repo marks its desk archived, an
     let agent = await connectAgent(t.base, AGENT_SECRET, { type: "hello", version: 3, repos: [REPO, gone], archivedRepos: [] });
     await agent.next("welcome");
     agent.send({ type: "desks", desks: [deskOf(REPO), deskOf(gone)], archivedRepos: [] });
-    await eventually(async () => (await h.desks.get({ repoKey: repoKeyOf(gone) }))?.canMessage === true);
+    await eventually(async () => (await h.benches.get({ repoKey: repoKeyOf(gone) }))?.canMessage === true);
 
     // The user archives the repo: the Mac leaves it out of the desks and sends it in archivedRepos.
     // The other repo left Spec Studio: it is gone.
     agent.send({ type: "desks", desks: [], archivedRepos: [REPO] });
     const archived = await eventually(async () => {
-      const state = await h.desks.get({ repoKey: repoKeyOf(REPO) });
-      return state?.reason === DESK_ARCHIVED_TEXT ? state : null;
+      const state = await h.benches.get({ repoKey: repoKeyOf(REPO) });
+      return state?.reason === BENCH_ARCHIVED_TEXT ? state : null;
     });
     assert.equal(archived.canMessage, false);
     assert.equal(archived.open, false);
-    await eventually(async () => (await h.desks.get({ repoKey: repoKeyOf(gone) }))?.reason === DESK_GONE_TEXT);
+    await eventually(async () => (await h.benches.get({ repoKey: repoKeyOf(gone) }))?.reason === BENCH_GONE_TEXT);
 
     // Online, by the path and by the name: the archived refusal, not the gone text.
     const byPath = await callTool(t.base, accessToken, "send_message", { repo: REPO, text: "Hello" });
     assert.equal(byPath.isError, true);
-    assert.equal(byPath.content[0].text, DESK_ARCHIVED_REFUSAL);
+    assert.equal(byPath.content[0].text, BENCH_ARCHIVED_REFUSAL);
     const name = REPO.split("/").pop()!;
     const byName = await callTool(t.base, accessToken, "send_message", { repo: name, text: "Hello" });
     assert.equal(byName.isError, true);
-    assert.equal(byName.content[0].text, DESK_ARCHIVED_REFUSAL);
+    assert.equal(byName.content[0].text, BENCH_ARCHIVED_REFUSAL);
     // A gone desk keeps its own text.
     const toGone = await callTool(t.base, accessToken, "send_message", { repo: gone, text: "Hello" });
-    assert.equal(toGone.content[0].text, DESK_GONE_TEXT);
+    assert.equal(toGone.content[0].text, BENCH_GONE_TEXT);
 
     // Offline: the same refusal.
     await agent.close();
     await eventually(async () => !t.relay.hub.connected);
     const offline = await callTool(t.base, accessToken, "send_message", { repo: REPO, text: "Hello" });
     assert.equal(offline.isError, true);
-    assert.equal(offline.content[0].text, DESK_ARCHIVED_REFUSAL);
-    assert.equal((await h.desks.get({ repoKey: repoKeyOf(REPO) }))?.mac.messages.length, 0);
+    assert.equal(offline.content[0].text, BENCH_ARCHIVED_REFUSAL);
+    assert.equal((await h.benches.get({ repoKey: repoKeyOf(REPO) }))?.mac.messages.length, 0);
 
     // The user unarchives the repo: its desk takes messages again.
     agent = await connectAgent(t.base, AGENT_SECRET, { type: "hello", version: 3, repos: [REPO], archivedRepos: [] });
     await agent.next("welcome");
     agent.send({ type: "desks", desks: [deskOf(REPO)], archivedRepos: [] });
-    await eventually(async () => (await h.desks.get({ repoKey: repoKeyOf(REPO) }))?.canMessage === true);
+    await eventually(async () => (await h.benches.get({ repoKey: repoKeyOf(REPO) }))?.canMessage === true);
     const again = await callTool(t.base, accessToken, "send_message", { repo: REPO, text: "Back again." });
     assert.equal(again.isError, undefined, again.content[0].text);
     assert.equal(json(again).seq, 1);
@@ -390,29 +390,29 @@ test("review: by name, an active desk wins over an archived desk with the same n
   const otherPath = `/Users/me/other/${name}`;
   try {
     const { accessToken } = await signIn(t.base);
-    const archived = { open: false, turn: null, canMessage: false, reason: DESK_ARCHIVED_TEXT };
+    const archived = { open: false, turn: null, canMessage: false, reason: BENCH_ARCHIVED_TEXT };
 
     // Only an archived desk has the name: the archived answer.
-    await h.desks.report(deskOf(archivedPath, archived));
+    await h.benches.report(deskOf(archivedPath, archived));
     await eventually(async () =>
-      (await h.desks.list()).some((d) => d.memo.repo === archivedPath && d.memo.reason === DESK_ARCHIVED_TEXT),
+      (await h.benches.list()).some((d) => d.memo.repo === archivedPath && d.memo.reason === BENCH_ARCHIVED_TEXT),
     );
     const onlyArchived = await callTool(t.base, accessToken, "send_message", { repo: name, text: "Hello" });
     assert.equal(onlyArchived.isError, true);
-    assert.equal(onlyArchived.content[0].text, DESK_ARCHIVED_REFUSAL);
+    assert.equal(onlyArchived.content[0].text, BENCH_ARCHIVED_REFUSAL);
 
     // An active desk with the same name: the message goes to the active desk.
-    await h.desks.report(deskOf(activePath));
-    await eventually(async () => (await h.desks.list()).some((d) => d.memo.repo === activePath && d.memo.canMessage));
+    await h.benches.report(deskOf(activePath));
+    await eventually(async () => (await h.benches.list()).some((d) => d.memo.repo === activePath && d.memo.canMessage));
     const sent = await callTool(t.base, accessToken, "send_message", { repo: name, text: "Is CI green?" });
     assert.equal(sent.isError, undefined, sent.content[0].text);
     assert.equal(json(sent).desk.repo, activePath);
-    assert.equal((await h.desks.get({ repoKey: repoKeyOf(activePath) }))?.mac.messages.length, 1);
-    assert.equal((await h.desks.get({ repoKey: repoKeyOf(archivedPath) }))?.mac.messages.length, 0);
+    assert.equal((await h.benches.get({ repoKey: repoKeyOf(activePath) }))?.mac.messages.length, 1);
+    assert.equal((await h.benches.get({ repoKey: repoKeyOf(archivedPath) }))?.mac.messages.length, 0);
 
     // Two active desks with the name: the name still needs the path.
-    await h.desks.report(deskOf(otherPath));
-    await eventually(async () => (await h.desks.list()).some((d) => d.memo.repo === otherPath && d.memo.canMessage));
+    await h.benches.report(deskOf(otherPath));
+    await eventually(async () => (await h.benches.list()).some((d) => d.memo.repo === otherPath && d.memo.canMessage));
     const both = await callTool(t.base, accessToken, "send_message", { repo: name, text: "Again?" });
     assert.equal(both.isError, true);
     assert.match(both.content[0].text, /More than one repo has the name/);
@@ -426,8 +426,8 @@ test("R4.S1, R4.S3: read_messages gives the desk's replies by repo, and with the
   const h = await harness(env);
   const t = await h.relay();
   try {
-    await h.desks.report(deskOf(REPO));
-    await h.desks.sync({ repoKey: repoKeyOf(REPO), repo: REPO }, [
+    await h.benches.report(deskOf(REPO));
+    await h.benches.sync({ repoKey: repoKeyOf(REPO), repo: REPO }, [
       { line: 1, event: { t: "2026-11-24T10:00:00Z", kind: "message", id: "d1", text: "CI is green on main.", replyTo: "abc" } },
     ]);
     await synced(h, "themes");
@@ -437,7 +437,7 @@ test("R4.S1, R4.S3: read_messages gives the desk's replies by repo, and with the
       state: null,
       turn: null,
     });
-    await eventually(async () => (await h.desks.list({ pendingForCoordinator: true })).length === 1);
+    await eventually(async () => (await h.benches.list({ pendingForCoordinator: true })).length === 1);
     await eventually(async () => (await h.mirror.list({ pendingForCoordinator: true })).length === 1);
     const { accessToken } = await signIn(t.base);
     const all = json(await callTool(t.base, accessToken, "read_messages", {}));
@@ -463,7 +463,7 @@ test("R4.S1, R4.S3: read_messages gives the desk's replies by repo, and with the
     // After the cursor, the read waits for a new reply.
     const waiting = callTool(t.base, accessToken, "read_messages", { repo: REPO, after: 1 });
     await new Promise((resolve) => setTimeout(resolve, 300));
-    await h.desks.sync({ repoKey: repoKeyOf(REPO) }, [{ line: 2, event: { kind: "message", id: "d2", text: "Done." } }]);
+    await h.benches.sync({ repoKey: repoKeyOf(REPO) }, [{ line: 2, event: { kind: "message", id: "d2", text: "Done." } }]);
     assert.deepEqual(json(await waiting).messages.map((m: any) => m.text), ["Done."]);
   } finally {
     await t.close();
@@ -475,7 +475,7 @@ test("R4.S4, R4.S5: upload_attachment with no slug stores the file in the desk's
   const h = await harness(env);
   const t = await h.relay();
   try {
-    await h.desks.report(deskOf(REPO));
+    await h.benches.report(deskOf(REPO));
     await synced(h, "files");
     const { accessToken } = await signIn(t.base);
     const base64 = Buffer.from("log text").toString("base64");
@@ -488,7 +488,7 @@ test("R4.S4, R4.S5: upload_attachment with no slug stores the file in the desk's
     assert.equal(toSpec.isError, true);
     const sent = await callTool(t.base, accessToken, "send_message", { repo: REPO, text: "The log.", attachments: [file.objectKey] });
     assert.equal(sent.isError, undefined, sent.content[0].text);
-    const state = await h.desks.get({ repoKey: repoKeyOf(REPO) });
+    const state = await h.benches.get({ repoKey: repoKeyOf(REPO) });
     assert.deepEqual(state?.mac.messages[0].attachments?.map((a) => a.filename), ["build.log"]);
     // A spec's file cannot go to the desk.
     const specFile = json(await callTool(t.base, accessToken, "upload_attachment", { repo: REPO, slug: "files", filename: "a.txt", contentType: "text/plain", base64 }));

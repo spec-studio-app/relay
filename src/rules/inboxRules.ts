@@ -1,8 +1,8 @@
-// The rules of the two inboxes that a spec and a desk have: the messages from
+// The rules of the two inboxes that a spec and a bench have: the messages from
 // Claude AI that wait for the Mac, and the messages for Claude AI. They work
-// on an Inboxes value, so the spec rules (specRules.ts) and the desk rules
-// (deskRules.ts) share them. The message type is generic: a spec message has
-// `spec` and `stage`, a desk message has `desk`. The caller gives these
+// on an Inboxes value, so the spec rules (specRules.ts) and the bench rules
+// (benchRules.ts) share them. The message type is generic: a spec message has
+// `spec` and `stage`, a bench message has `bench`. The caller gives these
 // fields as the origin.
 //
 // This file runs in the workflow sandbox too: keep it free of Node APIs. Keep
@@ -20,7 +20,7 @@ export interface RuleEnv {
   now(): string;
 }
 
-/** The fields of a message that tell where it belongs (a spec and its stage, or a desk). */
+/** The fields of a message that tell where it belongs (a spec and its stage, or a bench). */
 export type Origin<M extends InboxMessage> = Omit<M, keyof InboxMessage>;
 
 export interface SendInput {

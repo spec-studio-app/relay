@@ -1,0 +1,82 @@
+// The bench store writes the collection `benches` and reads the old
+// collection `desks` (the name before the rename of desk to bench).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { oldDeskStateOf, initialBenchState } from "../src/rules/types.js";
+import { benchAttributes, BENCHES, LEGACY_DESKS } from "../src/store/plugin/layout.js";
+import { harness, skipWithoutBundled } from "./storeHarness.js";
+
+const skip = skipWithoutBundled();
+const KEY = "aaaaaaaaaaaa";
+const REPO = "/Users/me/code/app";
+
+/** Put a bench document in the old layout: `desks/<repoKey>`, with `desk` in the state and in each message. */
+async function putOld(h: Awaited<ReturnType<typeof harness>>, withMessage: boolean): Promise<void> {
+  const state = initialBenchState(h.deployId, { repoKey: KEY, repo: REPO });
+  state.open = true;
+  state.canMessage = true;
+  if (withMessage) {
+    state.mac.messages.push({ id: "m1", seq: 1, from: "coordinator", bench: { repoKey: KEY, repo: REPO }, text: "Old message", createdAt: "2026-11-01T00:00:00Z" });
+    state.mac.nextSeq = 2;
+  }
+  await h.store.client.state.put({
+    collection: LEGACY_DESKS,
+    key: KEY,
+    value: { version: 1, state: oldDeskStateOf(state) } as never,
+    attributes: benchAttributes(state),
+    expectedVersion: null,
+  });
+}
+
+test("desk-levels R1.S1: a new bench is in the collection benches, and not in desks", { skip }, async () => {
+  const h = await harness(undefined);
+  try {
+    await h.benches.report({ repoKey: KEY, repo: REPO, open: true, turn: null, canMessage: true, reason: null });
+    assert.equal((await h.store.client.state.get({ collection: BENCHES, key: KEY })).exists, true);
+    assert.equal((await h.store.client.state.get({ collection: LEGACY_DESKS, key: KEY })).exists, false);
+    const state = await h.benches.get({ repoKey: KEY });
+    assert.equal(state?.bench.repo, REPO);
+  } finally {
+    await h.close();
+  }
+});
+
+test("desk-levels R1.S1: a bench in the old collection desks reads as a bench, and the next write goes to benches", { skip }, async () => {
+  const h = await harness(undefined);
+  try {
+    await putOld(h, true);
+    const read = await h.benches.get({ repoKey: KEY });
+    assert.equal(read?.bench.repo, REPO);
+    assert.equal(read?.mac.messages[0].bench.repo, REPO, "the old message has `bench` in place of `desk`");
+    assert.deepEqual((await h.benches.list()).map((b) => b.repoKey), [KEY]);
+    assert.equal((await h.store.client.state.get({ collection: BENCHES, key: KEY })).exists, false, "a read writes nothing");
+
+    // A report changes the bench: the new document starts from the old one.
+    await h.benches.report({ repoKey: KEY, repo: REPO, open: false, turn: null, canMessage: true, reason: null });
+    const moved = await h.store.client.state.get({ collection: BENCHES, key: KEY });
+    assert.equal(moved.exists, true);
+    const after = await h.benches.get({ repoKey: KEY });
+    assert.equal(after?.open, false);
+    assert.equal(after?.mac.messages.length, 1, "the message of the old document stays");
+    assert.deepEqual((await h.benches.list()).map((b) => b.repoKey), [KEY], "the list shows the bench once");
+    // The old document stays.
+    assert.equal((await h.store.client.state.get({ collection: LEGACY_DESKS, key: KEY })).exists, true);
+  } finally {
+    await h.close();
+  }
+});
+
+test("desk-levels R1.S1: a read of an old bench moves it to benches, so a later message wakes the wait", { skip }, async () => {
+  const h = await harness(undefined);
+  try {
+    await putOld(h, false);
+    const waiting = h.benches.read({ repoKey: KEY }, undefined, 5_000);
+    await new Promise((r) => setTimeout(r, 200));
+    await h.benches.sync({ repoKey: KEY, repo: REPO }, [{ line: 1, event: { kind: "message", id: "r1", text: "A reply" } }]);
+    const result = await waiting;
+    assert.equal(result.messages[0]?.text, "A reply");
+    assert.equal((await h.store.client.state.get({ collection: BENCHES, key: KEY })).exists, true);
+  } finally {
+    await h.close();
+  }
+});

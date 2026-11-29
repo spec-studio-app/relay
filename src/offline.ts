@@ -2,11 +2,11 @@
 // They come from the store: the repos from the agent's last hello, the list of
 // specs with their summaries, and the state of one spec. Each answer says how
 // old it is.
-import type { DeskStore, RelayConfigStore, SpecStore } from "./store/types.js";
+import type { BenchStore, RelayConfigStore, SpecStore } from "./store/types.js";
 import { repoKeyOf } from "./store/address.js";
 import { StoreUnavailableError } from "./store/errors.js";
 import { ARCHIVED_REPO_TEXT } from "./messages.js";
-import { DESK_GONE_TEXT, EVENT_LIMIT, effectiveTurn, mirrorFields, pauseOf, type Turn } from "./rules/types.js";
+import { BENCH_GONE_TEXT, EVENT_LIMIT, effectiveTurn, mirrorFields, pauseOf, type Turn } from "./rules/types.js";
 
 export interface ToolText {
   ok: boolean;
@@ -43,7 +43,7 @@ function pausedSummary(state: Record<string, unknown> | null): string {
 }
 
 export class OfflineTools implements OfflineReader {
-  constructor(private readonly deps: { specs: SpecStore; config: RelayConfigStore; desks?: DeskStore }) {}
+  constructor(private readonly deps: { specs: SpecStore; config: RelayConfigStore; benches?: BenchStore }) {}
 
   lastSyncAt(): Promise<string | null> {
     return lastSyncAt(this.deps.specs);
@@ -78,14 +78,14 @@ export class OfflineTools implements OfflineReader {
     }
     const text =
       `${offlineText} This list of repos is from ${repos.at}.${notice}${archivedNotice}\n${JSON.stringify(repos.repos)}` + archivedList;
-    if (!this.deps.desks) return { ok: true, text };
+    if (!this.deps.benches) return { ok: true, text };
     // The desk of each repo, as the Mac last sent it, with the time of that state.
     // Only the desks of the repos in the list: a desk record stays after its repo moves or leaves.
     // With archived, the desks of the archived repos too (each one says that the repo is archived).
     const keys = new Set(repos.repos.map((path) => repoKeyOf(path)));
     if (args.archived === true) for (const key of await this.archivedKeys()) keys.add(key);
-    const desks = (await this.deps.desks.list())
-      .filter((d) => keys.has(d.repoKey) && d.memo.reason !== DESK_GONE_TEXT)
+    const desks = (await this.deps.benches.list())
+      .filter((d) => keys.has(d.repoKey) && d.memo.reason !== BENCH_GONE_TEXT)
       .map((d) => ({
         repo: d.memo.repo,
         open: d.memo.open,

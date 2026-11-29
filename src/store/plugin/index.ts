@@ -15,11 +15,11 @@ import type { RelayStore, StoreIdentity } from "../types.js";
 import { Docs } from "./docs.js";
 import { repairImported } from "./repair.js";
 import { PluginConfigStore } from "./pluginConfigStore.js";
-import { PluginDeskStore } from "./pluginDeskStore.js";
+import { PluginBenchStore } from "./pluginBenchStore.js";
 import { PluginSpecStore } from "./pluginSpecStore.js";
 
 export { PluginConfigStore } from "./pluginConfigStore.js";
-export { PluginDeskStore } from "./pluginDeskStore.js";
+export { PluginBenchStore } from "./pluginBenchStore.js";
 export { PluginSpecStore } from "./pluginSpecStore.js";
 
 export interface PluginStoreOptions {
@@ -76,7 +76,7 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
 export interface PluginRelayStore extends RelayStore {
   kind: "plugin";
   specs: PluginSpecStore;
-  desks: PluginDeskStore;
+  benches: PluginBenchStore;
   config: PluginConfigStore;
   /** The plugin client (tests). */
   client: PluginClient;
@@ -230,11 +230,11 @@ export async function openPluginStore(
     removeAttachments: (input) => activities.removeAttachments(input),
     graceMs: o.graceMs,
   });
-  const desks = new PluginDeskStore(docs, { deployId: config.deployId, log: o.log });
+  const benches = new PluginBenchStore(docs, { deployId: config.deployId, log: o.log });
   const configStore = new PluginConfigStore(docs, { deployId: config.deployId });
   let closed = false;
   /**
-   * Retry the specs and desks that did not move, in the background, until none
+   * Retry the specs and benches that did not move, in the background, until none
    * is left. The old worker then runs beside the plugin for the short time of
    * one retry: a task that goes to the worker without its workflow type fails,
    * and Temporal retries it.
@@ -271,7 +271,7 @@ export async function openPluginStore(
     ...(o.codecDataKeys ? { codecDataKeys: o.codecDataKeys } : {}),
     plugin,
     specs,
-    desks,
+    benches,
     config: configStore,
     identity() {
       // The handshake after a restart can change it, so read it at each call.
@@ -282,7 +282,7 @@ export async function openPluginStore(
       await checkBucket({ bucket: o.bucket, log });
       const code = newPairCode();
       let made = false;
-      // The specs and desks that did not move retry in the background, once.
+      // The specs and benches that did not move retry in the background, once.
       if (handoff && pending.length > 0) void retryMoves(docs);
       for (let attempt = 0; ; attempt++) {
         try {
@@ -324,7 +324,7 @@ export async function openPluginStore(
       closed = true;
       stop.abort();
       specs.close();
-      desks.close();
+      benches.close();
       // A stdio plugin is this process's own: stop it. A sidecar is shared: only stop to call it.
       if (plugin.transport === "stdio") await client.shutdown().catch(() => client.close());
       else await client.close();

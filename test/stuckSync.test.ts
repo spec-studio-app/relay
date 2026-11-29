@@ -57,7 +57,7 @@ async function stuckRelay() {
     },
   };
   const attachments = new Attachments({ bucket: null, deployId: h.deployId, maxBytes: 1024 });
-  const t = await h.relay({ agentBackend: storeAgentBackend({ specs, desks: gate.desks, config: h.store.config, attachments, identity: () => h.store.identity() }) });
+  const t = await h.relay({ agentBackend: storeAgentBackend({ specs, benches: gate.benches, config: h.store.config, attachments, identity: () => h.store.identity() }) });
   const agent = await connectAgent(t.base, AGENT_SECRET, HELLO);
   await agent.next("welcome");
   return { h, t, agent };
@@ -69,7 +69,7 @@ test("relay-stuck-desks R5.S2, R6.S1, R6.S3: one desk that did not move does not
     agent.send({ type: "desks", desks: [desk(REPO_A), desk(REPO_B, { turn: { turn: "working", needsYou: true } })] });
     const error = await agent.next("error", (f) => f.frame === "desks");
     // R6.S1: the desk of repo B saves, and Claude AI reads its new state.
-    await eventually(async () => (await h.desks.get({ repoKey: B }))?.turn?.turn === "working");
+    await eventually(async () => (await h.benches.get({ repoKey: B }))?.turn?.turn === "working");
     // The one error names only repo A, and says why.
     assert.match(error.text, /^The relay cannot save the desk of 1 repo now\./);
     assert.match(error.text, new RegExp(`${A}: The relay moves the desk of the repo ${A} to plugin-temporal`));
@@ -83,8 +83,8 @@ test("relay-stuck-desks R5.S2, R6.S1, R6.S3: one desk that did not move does not
     // R6.S3: a new desk of repo C saves beside the stuck one.
     agent.send({ type: "desks", desks: [desk(REPO_A), desk(REPO_B), desk(REPO_C)] });
     await agent.next("error", (f) => f.frame === "desks" && f !== error);
-    await eventually(async () => (await h.desks.get({ repoKey: C }))?.open === true);
-    assert.equal(await h.desks.get({ repoKey: A }), null, "the stuck desk is not written");
+    await eventually(async () => (await h.benches.get({ repoKey: C }))?.open === true);
+    assert.equal(await h.benches.get({ repoKey: A }), null, "the stuck desk is not written");
     await agent.close();
   } finally {
     await t.close();

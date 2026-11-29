@@ -75,8 +75,8 @@ async function oldRelay(h: Harness): Promise<void> {
     return d.status.name === "COMPLETED";
   }, 20_000);
 
-  await h.desks.report({ repoKey: busy.repoKey, repo: REPO, open: true, turn: null, canMessage: true, reason: null });
-  await h.desks.send({ repoKey: busy.repoKey }, { text: "Desk waits for the Mac" });
+  await h.benches.report({ repoKey: busy.repoKey, repo: REPO, open: true, turn: null, canMessage: true, reason: null });
+  await h.benches.send({ repoKey: busy.repoKey }, { text: "Desk waits for the Mac" });
 }
 
 /** The new relay's store, as serve opens it, on the same namespace, deploy ID, task queue and keys. */
@@ -145,16 +145,16 @@ test("relay-plugins-only R5.S1, R5.S2, R5.S3, R5.S5, R6.S2: the handoff moves th
       testAgentPaired: false,
       // The moved runs can take a few seconds to answer the plugin's list: scan again soon.
       pendingScanMs: 500,
-      agentBackend: storeAgentBackend({ specs: s.specs, desks: s.desks, config: s.config, attachments, identity: () => s.identity() }),
-      offline: new OfflineTools({ specs: s.specs, desks: s.desks, config: s.config }),
+      agentBackend: storeAgentBackend({ specs: s.specs, benches: s.benches, config: s.config, attachments, identity: () => s.identity() }),
+      offline: new OfflineTools({ specs: s.specs, benches: s.benches, config: s.config }),
       oauthStore: storeOAuthStore(s.config),
       localTools: (hub) =>
         new MessageTools({
           specs: s.specs,
-          desks: s.desks,
+          benches: s.benches,
           attachments,
           push: (spec, message) => hub.pushMessage(spec, message),
-          pushDesk: (desk, message) => hub.pushDeskMessage(desk, message),
+          pushBench: (bench, message) => hub.pushBenchMessage(bench, message),
           waitMs: 500,
           archivedRepos: async () => (await s.config.archivedRepos())?.repos ?? null,
         }),
@@ -176,7 +176,7 @@ test("relay-plugins-only R5.S1, R5.S2, R5.S3, R5.S5, R6.S2: the handoff moves th
       assert.deepEqual(slugs, ["busy-spec", "shipped"]);
       const read = await callTool(t.base, SECRETS.access, "read_messages", { repo: REPO, slug: "busy-spec" });
       assert.match(read.content[0].text, /Unread for Claude AI/);
-      assert.ok(JSON.stringify(await s.desks.get({ repoKey: busy.repoKey })).includes("Desk waits for the Mac"));
+      assert.ok(JSON.stringify(await s.benches.get({ repoKey: busy.repoKey })).includes("Desk waits for the Mac"));
 
       const refreshed = await fetch(`${t.base}/token`, {
         method: "POST",

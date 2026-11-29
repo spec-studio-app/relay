@@ -5,7 +5,7 @@ type TestWorkflowEnvironment = { teardown(): Promise<void> };
 import { eventually, harness, startTestServer } from "./storeHarness.js";
 import { AGENT_SECRET, callTool, connectAgent, signIn } from "./helpers.js";
 import { repoKeyOf, specAddress } from "../src/store/address.js";
-import { DESK_ARCHIVED_TEXT, effectiveTurn } from "../src/rules/types.js";
+import { BENCH_ARCHIVED_TEXT, effectiveTurn } from "../src/rules/types.js";
 
 let env: TestWorkflowEnvironment;
 before(async () => {
@@ -307,7 +307,7 @@ test("R5.S3: offline list_repos also lists each desk with the time of its last s
         { repoKey: repoKeyOf(OTHER), repo: OTHER, open: false, turn: null, canMessage: false, reason: "Claude AI cannot message this desk. The user can turn it on in Spec Studio, Settings, Remote Relay." },
       ],
     });
-    await eventually(async () => (await h.desks.list()).filter((d) => d.memo.stateAt).length === 2);
+    await eventually(async () => (await h.benches.list()).filter((d) => d.memo.stateAt).length === 2);
     await agent.close();
     const { accessToken } = await signIn(t.base);
     const result = await eventually(async () => {
@@ -444,7 +444,7 @@ test("R11.S2: offline list_repos with archived true lists the archived repos tha
 
     await h.configStore.setArchivedRepos([OTHER], new Date("2026-11-20T10:00:00Z"));
     // The desk of the archived repo, as a desks frame that leaves the repo out marks it.
-    await h.desks.report({ repoKey: repoKeyOf(OTHER), repo: OTHER, open: false, turn: null, canMessage: false, reason: DESK_ARCHIVED_TEXT });
+    await h.benches.report({ repoKey: repoKeyOf(OTHER), repo: OTHER, open: false, turn: null, canMessage: false, reason: BENCH_ARCHIVED_TEXT });
     const r = await callTool(t.base, accessToken, "list_repos", { archived: true });
     const lines = r.content[0].text.split("\n");
     assert.deepEqual(JSON.parse(lines[1]), [REPO]);
@@ -452,7 +452,7 @@ test("R11.S2: offline list_repos with archived true lists the archived repos tha
     assert.deepEqual(JSON.parse(lines[3]), [OTHER]);
     // With archived, the desks show the archived desk with its reason.
     const archivedDesk = (JSON.parse(lines[5]) as Array<Record<string, unknown>>).find((d) => d.repo === OTHER);
-    assert.equal(archivedDesk?.reason, DESK_ARCHIVED_TEXT);
+    assert.equal(archivedDesk?.reason, BENCH_ARCHIVED_TEXT);
     assert.equal(archivedDesk?.canMessage, false);
     // Without archived, the list has no archived repos and no archived desk.
     const plain = await callTool(t.base, accessToken, "list_repos", {});

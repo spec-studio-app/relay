@@ -16,44 +16,50 @@ import {
   workflowInfo,
 } from "@temporalio/workflow";
 import { checkBound, type Bound } from "./bound.js";
-import { deskWorkflowId, type DeskMessage, type DeskState } from "../rules/types.js";
+import { benchStateOf, deskWorkflowId, type BenchMessage, type BenchState, type OldDeskState } from "../rules/types.js";
 import { SA } from "./searchAttributes.js";
-import { continueIntoPlugin, deskDocuments, handoffUpdate } from "./handoff.js";
+import { continueIntoPlugin, benchDocuments, handoffUpdate } from "./handoff.js";
 import { MAX_WAIT_MS, hasNewer, readCursor, type AckInput, type ReadInput, type RuleEnv, type SendInput } from "../rules/inboxRules.js";
 import {
-  DESK_REFUSED_TYPE,
-  applyDeskAck,
-  applyDeskSend,
-  applyDeskSync,
+  BENCH_REFUSED_TYPE,
+  applyBenchAck,
+  applyBenchSend,
+  applyBenchSync,
   applyReport,
-  collectDeskRead,
-  deskMemo,
-  deskRefusal,
-  type DeskReadResult,
-  type DeskReportInput,
-  type DeskSyncInput,
-  type DeskSyncResult,
-} from "../rules/deskRules.js";
+  collectBenchRead,
+  benchMemo,
+  benchRefusal,
+  type BenchReadResult,
+  type BenchReportInput,
+  type BenchSyncInput,
+  type BenchSyncResult,
+} from "../rules/benchRules.js";
 
-export const deskReportUpdate = defineUpdate<{ applied: boolean }, [DeskReportInput, Bound]>("report");
-export const deskSendUpdate = defineUpdate<{ seq: number; message: DeskMessage }, [SendInput, Bound]>("send");
+export const deskReportUpdate = defineUpdate<{ applied: boolean }, [BenchReportInput, Bound]>("report");
+export const deskSendUpdate = defineUpdate<{ seq: number; message: BenchMessage }, [SendInput, Bound]>("send");
 export const deskAckUpdate = defineUpdate<{ removed: boolean }, [AckInput, Bound]>("ack");
-export const deskSyncUpdate = defineUpdate<DeskSyncResult, [DeskSyncInput, Bound]>("sync");
-export const deskReadUpdate = defineUpdate<DeskReadResult, [ReadInput, Bound]>("read");
-export const deskStateQuery = defineQuery<DeskState>("state");
+export const deskSyncUpdate = defineUpdate<BenchSyncResult, [BenchSyncInput, Bound]>("sync");
+export const deskReadUpdate = defineUpdate<BenchReadResult, [ReadInput, Bound]>("read");
+export const deskStateQuery = defineQuery<BenchState>("state");
 
-export async function deskWorkflow(input: DeskState): Promise<void> {
-  const s = input;
+/**
+ * This workflow is the old Temporal store of the benches (it was the desk
+ * workflow). The names of the workflow, of its updates and of its ID stay as
+ * they are: open workflows still use them. The input of an old workflow has
+ * the old state shape (`desk`); the code reads it as a bench state at once.
+ */
+export async function deskWorkflow(input: BenchState | OldDeskState): Promise<void> {
+  const s = benchStateOf(input);
   // A start input copied from another desk's workflow: end at once.
-  if (workflowInfo().workflowId !== deskWorkflowId(s.deployId, s.desk.repoKey)) return;
+  if (workflowInfo().workflowId !== deskWorkflowId(s.deployId, s.bench.repoKey)) return;
   let updates = 0;
   const env: RuleEnv = { newId: () => uuid4(), now: () => new Date().toISOString() };
 
   const publish = () => {
-    const memo = deskMemo(s);
+    const memo = benchMemo(s);
     upsertSearchAttributes([
       { key: SA.RelayDeployId, value: s.deployId },
-      { key: SA.RepoKey, value: s.desk.repoKey },
+      { key: SA.RepoKey, value: s.bench.repoKey },
       { key: SA.PendingForMac, value: memo.waitingForMac > 0 },
       { key: SA.PendingForCoordinator, value: memo.unreadForCoordinator > 0 },
     ]);
@@ -78,29 +84,29 @@ export async function deskWorkflow(input: DeskState): Promise<void> {
   setHandler(deskStateQuery, () => s);
 
   setHandler(deskReportUpdate, (report) => counted(applyReport(s, report)), {
-    validator: (_: DeskReportInput, b: Bound) => open(b),
+    validator: (_: BenchReportInput, b: Bound) => open(b),
   });
 
   setHandler(
     deskSendUpdate,
     (send) => {
-      const out = applyDeskSend(s, send);
+      const out = applyBenchSend(s, send);
       changed();
       return out;
     },
     {
       validator: (_: SendInput, b: Bound) => {
         open(b);
-        const refusal = deskRefusal(s);
-        if (refusal) throw ApplicationFailure.nonRetryable(refusal, DESK_REFUSED_TYPE);
+        const refusal = benchRefusal(s);
+        if (refusal) throw ApplicationFailure.nonRetryable(refusal, BENCH_REFUSED_TYPE);
       },
     },
   );
 
-  setHandler(deskAckUpdate, (ack) => counted(applyDeskAck(s, ack, env)), { validator: (_: AckInput, b: Bound) => open(b) });
+  setHandler(deskAckUpdate, (ack) => counted(applyBenchAck(s, ack, env)), { validator: (_: AckInput, b: Bound) => open(b) });
 
-  setHandler(deskSyncUpdate, (sync) => counted(applyDeskSync(s, sync, env)), {
-    validator: (_: DeskSyncInput, b: Bound) => open(b),
+  setHandler(deskSyncUpdate, (sync) => counted(applyBenchSync(s, sync, env)), {
+    validator: (_: BenchSyncInput, b: Bound) => open(b),
   });
 
   setHandler(
@@ -110,7 +116,7 @@ export async function deskWorkflow(input: DeskState): Promise<void> {
       if (!hasNewer(s, after) && (read.waitMs ?? 0) > 0) {
         await condition(() => hasNewer(s, after), Math.min(read.waitMs ?? 0, MAX_WAIT_MS));
       }
-      return counted(collectDeskRead(s, after));
+      return counted(collectBenchRead(s, after));
     },
     { validator: (_: ReadInput, b: Bound) => open(b) },
   );
@@ -126,6 +132,6 @@ export async function deskWorkflow(input: DeskState): Promise<void> {
   await condition(() => updates >= s.updateLimit || workflowInfo().continueAsNewSuggested || handoff);
   if (handoff) closing = true;
   await condition(allHandlersFinished);
-  if (handoff) await continueIntoPlugin(workflowInfo().workflowId, deskDocuments(s));
+  if (handoff) await continueIntoPlugin(workflowInfo().workflowId, benchDocuments(s));
   await continueAsNew<typeof deskWorkflow>(s);
 }

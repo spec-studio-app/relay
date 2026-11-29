@@ -52,16 +52,16 @@ test("relay-plugins-only R4.S1, R4.S2: after plugin-json's import, the Mac and C
   const attachments = new Attachments({ bucket, deployId: "prod", maxBytes: 1024 * 1024 });
   const t = await startRelay({
     testAgentPaired: false,
-    agentBackend: storeAgentBackend({ specs: store.specs, desks: store.desks, config: store.config, attachments, identity: () => store.identity() }),
-    offline: new OfflineTools({ specs: store.specs, desks: store.desks, config: store.config }),
+    agentBackend: storeAgentBackend({ specs: store.specs, benches: store.benches, config: store.config, attachments, identity: () => store.identity() }),
+    offline: new OfflineTools({ specs: store.specs, benches: store.benches, config: store.config }),
     oauthStore: storeOAuthStore(store.config),
     localTools: (hub) =>
       new MessageTools({
         specs: store.specs,
-        desks: store.desks,
+        benches: store.benches,
         attachments,
         push: (spec, message) => hub.pushMessage(spec, message),
-        pushDesk: (desk, message) => hub.pushDeskMessage(desk, message),
+        pushBench: (bench, message) => hub.pushBenchMessage(bench, message),
         waitMs: 500,
         archivedRepos: async () => (await store.config.archivedRepos())?.repos ?? null,
       }),
@@ -90,7 +90,7 @@ test("relay-plugins-only R4.S1, R4.S2: after plugin-json's import, the Mac and C
     assert.match(read.content[0].text, /Unread for Claude AI/);
 
     // The desk keeps its message for the Mac.
-    const desk = await store.desks.get({ repoKey: repoKeyOf(REPO) });
+    const desk = await store.benches.get({ repoKey: repoKeyOf(REPO) });
     assert.ok(desk);
     assert.ok(JSON.stringify(desk).includes("Desk waits for the Mac"));
 

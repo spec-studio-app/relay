@@ -2,17 +2,17 @@
 // server on the gate and listens at once; the store opens behind it, which
 // with RELAY_STORE=temporal includes the move of the old Temporal store's
 // workflows (src/handoff/). Until the store is open, every call throws
-// StoreMovingError. After it opened, only a call for a spec or desk that did
+// StoreMovingError. After it opened, only a call for a spec or bench that did
 // not move yet (the retry list) throws it; the other calls go to the store.
 import { StoreMovingError, StoreUnavailableError } from "./errors.js";
 import { deskWorkflowId, specWorkflowId } from "../rules/types.js";
-import type { DeskStore, RelayConfigStore, RelayStore, SpecStore, StoreIdentity } from "./types.js";
+import type { BenchStore, RelayConfigStore, RelayStore, SpecStore, StoreIdentity } from "./types.js";
 
 export class StoreGate {
   private store: RelayStore | null = null;
   private moving = new Set<string>();
   readonly specs: SpecStore;
-  readonly desks: DeskStore;
+  readonly benches: BenchStore;
   readonly config: RelayConfigStore;
 
   /**
@@ -31,10 +31,10 @@ export class StoreGate {
       }
       return store.specs;
     };
-    const desk = (ref: { repoKey: string }) => {
+    const bench = (ref: { repoKey: string }) => {
       const store = this.need();
       if (this.moving.has(deskWorkflowId(this.deployId, ref.repoKey))) throw new StoreMovingError(`the desk of the repo ${ref.repoKey}`);
-      return store.desks;
+      return store.benches;
     };
     const config = () => this.need().config;
     this.specs = {
@@ -52,16 +52,16 @@ export class StoreGate {
       read: async (s, after, waitMs, unreadOnly) => spec(s).read(s, after, waitMs, unreadOnly),
       list: async (filter) => this.need().specs.list(filter),
     };
-    this.desks = {
-      report: async (r) => desk(r).report(r),
-      get: async (d) => desk(d).get(d),
-      send: async (d, input) => desk(d).send(d, input),
-      ack: async (d, seq, error) => desk(d).ack(d, seq, error),
-      sync: async (d, lines) => desk(d).sync(d, lines),
-      read: async (d, after, waitMs, unreadOnly) => desk(d).read(d, after, waitMs, unreadOnly),
-      list: async (filter) => this.need().desks.list(filter),
+    this.benches = {
+      report: async (r) => bench(r).report(r),
+      get: async (d) => bench(d).get(d),
+      send: async (d, input) => bench(d).send(d, input),
+      ack: async (d, seq, error) => bench(d).ack(d, seq, error),
+      sync: async (d, lines) => bench(d).sync(d, lines),
+      read: async (d, after, waitMs, unreadOnly) => bench(d).read(d, after, waitMs, unreadOnly),
+      list: async (filter) => this.need().benches.list(filter),
       movingCount: () => [...this.moving].filter((id) => id.startsWith(`desk-${this.deployId}-`)).length,
-    } as DeskStore;
+    } as BenchStore;
     this.config = {
       verifyAgent: async (hash) => config().verifyAgent(hash),
       paired: async () => config().paired(),
@@ -92,7 +92,7 @@ export class StoreGate {
     return this.store !== null;
   }
 
-  /** The workflow IDs of the specs and desks that did not move yet. */
+  /** The workflow IDs of the specs and benches that did not move yet. */
   setMoving(workflowIds: Iterable<string>): void {
     this.moving = new Set(workflowIds);
   }
@@ -114,7 +114,7 @@ export class StoreGate {
     return this.store;
   }
 
-  /** How many specs and desks did not move yet. */
+  /** How many specs and benches did not move yet. */
   movingCount(): number {
     return this.moving.size;
   }

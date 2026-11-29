@@ -5,16 +5,18 @@
 //
 // The handoff's workflows run this file in the Temporal workflow sandbox: keep
 // it free of Node APIs and of imports other than the rules and types.
-import { deskMemo } from "../../rules/deskRules.js";
+import { benchMemo } from "../../rules/benchRules.js";
 import { isDone, specMemo } from "../../rules/specRules.js";
-import type { DeskState, RelayConfigState, SpecMemo, SpecWorkflowState } from "../../rules/types.js";
+import { oldDeskStateOf, type BenchState, type OldDeskState, type RelayConfigState, type SpecMemo, type SpecWorkflowState } from "../../rules/types.js";
 
 /** The attributes of a document: `state.list` filters on them. */
 export type Attributes = Record<string, string | number | boolean | null>;
 
 export const SPECS = "specs";
 export const CLOSED_SPECS = "closed-specs";
-export const DESKS = "desks";
+export const BENCHES = "benches";
+/** The old name of the benches collection. The store reads it and never writes it. */
+export const LEGACY_DESKS = "desks";
 export const CONFIG_COLLECTION = "relay";
 export const CONFIG_KEY = "config";
 
@@ -48,9 +50,15 @@ export interface ClosedDoc {
   memo: SpecMemo;
 }
 
-export interface DeskDoc {
+export interface BenchDoc {
   version: 1;
-  state: DeskState;
+  state: BenchState;
+}
+
+/** A bench document of the old `desks` collection: the state has `desk` in place of `bench`. */
+export interface OldDeskDoc {
+  version: 1;
+  state: OldDeskState;
 }
 
 export interface ConfigDoc {
@@ -84,11 +92,11 @@ export function specAttributes(s: SpecWorkflowState): Attributes {
   };
 }
 
-/** The attributes of a desk document. */
-export function deskAttributes(s: DeskState): Attributes {
-  const memo = deskMemo(s);
+/** The attributes of a bench document. */
+export function benchAttributes(s: BenchState): Attributes {
+  const memo = benchMemo(s);
   return {
-    repoKey: s.desk.repoKey,
+    repoKey: s.bench.repoKey,
     deployId: s.deployId,
     pendingForMac: memo.waitingForMac > 0,
     pendingForCoordinator: memo.unreadForCoordinator > 0,
@@ -109,8 +117,18 @@ export function specDocument(s: SpecWorkflowState, lastActivityAt: number): Laid
   return { collection: SPECS, key: specKey(s.spec), value: { version: 1, state: s, lastActivityAt }, attributes: specAttributes(s) };
 }
 
-export function deskDocument(s: DeskState): LaidOut<DeskDoc> {
-  return { collection: DESKS, key: s.desk.repoKey, value: { version: 1, state: s }, attributes: deskAttributes(s) };
+export function benchDocument(s: BenchState): LaidOut<BenchDoc> {
+  return { collection: BENCHES, key: s.bench.repoKey, value: { version: 1, state: s }, attributes: benchAttributes(s) };
+}
+
+/**
+ * The bench document of the handoff from the old Temporal store, in the old
+ * layout (`desks`, with `desk` in the state). plugin-temporal keeps the moved
+ * workflow under its old ID, and finds it by this collection. The bench store
+ * reads it as a bench and writes `benches` at its first change.
+ */
+export function legacyDeskDocument(s: BenchState): LaidOut<OldDeskDoc> {
+  return { collection: LEGACY_DESKS, key: s.bench.repoKey, value: { version: 1, state: oldDeskStateOf(s) }, attributes: benchAttributes(s) };
 }
 
 export function configDocument(s: RelayConfigState): LaidOut<ConfigDoc> {

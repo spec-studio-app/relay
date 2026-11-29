@@ -86,8 +86,8 @@ import { WebSocketServer, WebSocket } from "ws";
 import type { Logger } from "./log.js";
 import type { AgentBackend } from "./backend.js";
 import { INCOMPATIBLE_CLOSE_CODE, MIN_APP_VERSION_FOR_WIRE, RELAY_VERSION, SUPPORTED_WIRES, WIRE_VERSION } from "./version.js";
-import type { DeskAddress, DeskMessage, DeskReport, Message, SpecAddress } from "./rules/types.js";
-import { DESK_ARCHIVED_TEXT, DESK_GONE_TEXT } from "./rules/types.js";
+import type { BenchAddress, BenchMessage, BenchReport, Message, SpecAddress } from "./rules/types.js";
+import { BENCH_ARCHIVED_TEXT, BENCH_GONE_TEXT, oldDeskMessage } from "./rules/types.js";
 import { repoKeyOf } from "./store/address.js";
 import { StoreUnavailableError } from "./store/errors.js";
 
@@ -576,7 +576,7 @@ export class AgentHub {
       version,
       relayVersion: this.options.relayVersion ?? RELAY_VERSION,
       wires: [...SUPPORTED_WIRES],
-      ...(backend.desks ? { desks: true } : {}),
+      ...(backend.benches ? { desks: true } : {}),
       ...(this.storeOf(backend) ? { store: this.storeOf(backend) } : {}),
     });
     const repos = Array.isArray(m.repos) ? m.repos.filter((r): r is string => typeof r === "string") : [];
@@ -663,17 +663,17 @@ export class AgentHub {
    * With resendAfterMs 0 (after a desks frame) each one goes again.
    */
   private async pushPendingDesks(ws: WebSocket, resendAfterMs: number): Promise<void> {
-    const desks = this.options.backend?.desks;
+    const desks = this.options.backend?.benches;
     if (!desks) return;
     try {
       const waiting = await desks.pendingForMac();
-      for (const { desk, message } of waiting) this.pushDeskTo(ws, desk, message, resendAfterMs);
+      for (const { bench: desk, message } of waiting) this.pushDeskTo(ws, desk, message, resendAfterMs);
     } catch {
       this.options.log({ event: "push_pending_desks_failed" });
     }
   }
 
-  private pushDeskTo(ws: WebSocket, desk: DeskAddress, message: DeskMessage, resendAfterMs?: number): void {
+  private pushDeskTo(ws: WebSocket, desk: BenchAddress, message: BenchMessage, resendAfterMs?: number): void {
     if (this.versions.get(ws) !== WIRE_VERSION || !this.deskCapable.has(ws)) return;
     let pushed = this.pushed.get(ws);
     if (!pushed) {
@@ -684,11 +684,11 @@ export class AgentHub {
     const now = performance.now();
     if (at !== undefined && (resendAfterMs === undefined || now - at < resendAfterMs)) return;
     pushed.set(message.id, now);
-    this.send(ws, { type: "desk-message", desk: wireDesk(desk), seq: message.seq, message });
+    this.send(ws, { type: "desk-message", desk: wireDesk(desk), seq: message.seq, message: oldDeskMessage(message) });
   }
 
   /** Push a new desk message to the Mac when a desk-capable agent is connected. */
-  pushDeskMessage(desk: DeskAddress, message: DeskMessage): boolean {
+  pushBenchMessage(desk: BenchAddress, message: BenchMessage): boolean {
     const ws = this.socket;
     if (!ws || ws.readyState !== WebSocket.OPEN || this.versions.get(ws) !== WIRE_VERSION || !this.deskCapable.has(ws)) return false;
     this.pushDeskTo(ws, desk, message);
@@ -696,7 +696,7 @@ export class AgentHub {
   }
 
   /** True when the agent is connected and takes desk messages. */
-  get desksConnected(): boolean {
+  get benchesConnected(): boolean {
     const ws = this.socket;
     return !!ws && ws.readyState === WebSocket.OPEN && this.deskCapable.has(ws);
   }
@@ -707,7 +707,7 @@ export class AgentHub {
    * null when it cannot tell yet or no Mac is connected. A current app sends
    * its desks frame within seconds of the welcome.
    */
-  macTakesDesks(): boolean | null {
+  macTakesBenches(): boolean | null {
     const ws = this.socket;
     if (!ws || ws.readyState !== WebSocket.OPEN) return null;
     if (this.deskCapable.has(ws)) return true;
@@ -744,12 +744,12 @@ export class AgentHub {
    * its repo is in the newest archivedRepos list, else gone.
    */
   private leftOutReason(repoKey: string): string {
-    return this.lastArchivedKeys.has(repoKey) ? DESK_ARCHIVED_TEXT : DESK_GONE_TEXT;
+    return this.lastArchivedKeys.has(repoKey) ? BENCH_ARCHIVED_TEXT : BENCH_GONE_TEXT;
   }
 
   /** The agent's desks frame: save each desk, then push the waiting desk messages. */
   private desksFrame(ws: WebSocket, m: Record<string, unknown>): void {
-    const desks = this.options.backend?.desks;
+    const desks = this.options.backend?.benches;
     if (!desks || this.versions.get(ws) !== WIRE_VERSION) {
       this.options.log({ event: "agent_bad_message" });
       return;
@@ -831,7 +831,7 @@ export class AgentHub {
   }
 
   private deskDelivered(ws: WebSocket, m: Record<string, unknown>): void {
-    const desks = this.options.backend?.desks;
+    const desks = this.options.backend?.benches;
     const desk = parseDesk(m.desk);
     if (!desks || this.versions.get(ws) !== WIRE_VERSION || !desk || typeof m.seq !== "number") {
       this.options.log({ event: "agent_bad_message" });
@@ -850,7 +850,7 @@ export class AgentHub {
   }
 
   private deskSync(ws: WebSocket, m: Record<string, unknown>): void {
-    const desks = this.options.backend?.desks;
+    const desks = this.options.backend?.benches;
     if (!desks || this.versions.get(ws) !== WIRE_VERSION) {
       this.options.log({ event: "agent_bad_message" });
       return;
@@ -921,7 +921,7 @@ export class AgentHub {
     try {
       if (m.type === "upload-url") {
         // A desk's file has "desk" in place of "spec".
-        const desk = m.spec === undefined && backend.desks ? parseDesk(m.desk) : null;
+        const desk = m.spec === undefined && backend.benches ? parseDesk(m.desk) : null;
         const spec = desk ? null : parseSpec(m.spec);
         if ((!spec && !desk) || typeof m.filename !== "string" || typeof m.size !== "number") {
           this.options.log({ event: "agent_frame_refused", frame: "upload-url", reason: "The upload-url frame is not valid." });
@@ -930,7 +930,7 @@ export class AgentHub {
         }
         const contentType = typeof m.contentType === "string" && m.contentType ? m.contentType : "application/octet-stream";
         const answer = desk
-          ? await backend.desks!.uploadUrl(desk, m.filename, contentType, m.size)
+          ? await backend.benches!.uploadUrl(desk, m.filename, contentType, m.size)
           : await backend.uploadUrl(spec!, m.filename, contentType, m.size);
         if (!answer.ok) this.options.log({ event: "agent_frame_refused", frame: "upload-url", reason: answer.text });
         this.send(ws, { type: "upload-url", id, ...answer });
@@ -1218,7 +1218,7 @@ export function parseSpec(value: unknown): SpecAddress | null {
 }
 
 /** A desk address from a frame: a 12-hex repoKey, and the repo path when it is given. */
-export function parseDesk(value: unknown): DeskAddress | null {
+export function parseDesk(value: unknown): BenchAddress | null {
   if (!isObject(value)) return null;
   const { repoKey, repo } = value;
   if (typeof repoKey !== "string" || !/^[0-9a-f]{12}$/.test(repoKey)) return null;
@@ -1229,9 +1229,9 @@ export function parseDesk(value: unknown): DeskAddress | null {
 export const MAX_DESKS = 500;
 
 /** The entries of a desks frame. Null when an entry breaks a rule. */
-export function parseDeskReports(value: unknown): DeskReport[] | null {
+export function parseDeskReports(value: unknown): BenchReport[] | null {
   if (!Array.isArray(value) || value.length > MAX_DESKS) return null;
-  const out: DeskReport[] = [];
+  const out: BenchReport[] = [];
   for (const item of value) {
     if (!isObject(item)) return null;
     const desk = parseDesk(item);
@@ -1261,7 +1261,7 @@ function deskChainKey(desk: { repoKey: string }): string {
   return `desk:${desk.repoKey}`;
 }
 
-function wireDesk(desk: DeskAddress): DeskAddress {
+function wireDesk(desk: BenchAddress): BenchAddress {
   return { repoKey: desk.repoKey, ...(desk.repo ? { repo: desk.repo } : {}) };
 }
 

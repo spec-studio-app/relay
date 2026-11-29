@@ -12,7 +12,7 @@ import { bundledPlugin, loadConfig, parsePayloadKeys, type Config, type PayloadK
 import { MemoryBucket } from "../src/bucket.js";
 import type { LogEntry } from "../src/log.js";
 import { openPluginStore, type PluginRelayStore } from "../src/store/plugin/index.js";
-import type { PluginConfigStore, PluginDeskStore, PluginSpecStore } from "../src/store/plugin/index.js";
+import type { PluginConfigStore, PluginBenchStore, PluginSpecStore } from "../src/store/plugin/index.js";
 import { storeAgentBackend, storeOAuthStore } from "../src/store/adapters.js";
 import { newPairCodeIn } from "../src/startupCommon.js";
 import { pairCodeHash } from "../src/pairing.js";
@@ -61,7 +61,7 @@ export interface Harness {
   bucket: MemoryBucket;
   store: PluginRelayStore;
   mirror: PluginSpecStore;
-  desks: PluginDeskStore;
+  benches: PluginBenchStore;
   configStore: PluginConfigStore;
   dataDir: string;
   logs: LogEntry[];
@@ -112,7 +112,7 @@ export async function harness(
     bucket,
     store,
     mirror: store.specs,
-    desks: store.desks,
+    benches: store.benches,
     configStore: store.config,
     dataDir,
     logs,
@@ -126,18 +126,18 @@ export async function harness(
         testAgentPaired = true;
       }
       return startRelay({
-        agentBackend: storeAgentBackend({ specs: store.specs, desks: store.desks, config: store.config, attachments, identity: () => store.identity() }),
-        offline: new OfflineTools({ specs: store.specs, desks: store.desks, config: store.config }),
+        agentBackend: storeAgentBackend({ specs: store.specs, benches: store.benches, config: store.config, attachments, identity: () => store.identity() }),
+        offline: new OfflineTools({ specs: store.specs, benches: store.benches, config: store.config }),
         oauthStore: storeOAuthStore(store.config),
         mcpBodyLimit: mcpBodyLimit(maxBytes),
         codecDataKeys: keys.data,
         localTools: (hub) =>
           new MessageTools({
             specs: store.specs,
-            desks: store.desks,
+            benches: store.benches,
             attachments,
             push: (spec, message) => hub.pushMessage(spec, message),
-            pushDesk: (desk, message) => hub.pushDeskMessage(desk, message),
+            pushBench: (bench, message) => hub.pushBenchMessage(bench, message),
             waitMs: options.readWaitMs ?? 1500,
             lastSyncAt: () => lastSyncAt(store.specs),
             archivedRepos: async () => (await store.config.archivedRepos())?.repos ?? null,

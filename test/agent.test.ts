@@ -4,7 +4,7 @@ type TestWorkflowEnvironment = { teardown(): Promise<void> };
 import { eventually, harness, startTestServer } from "./storeHarness.js";
 import { AGENT_SECRET, callTool, connectAgent, signIn, sleep, startRelay } from "./helpers.js";
 import { repoKeyOf } from "../src/store/address.js";
-import { DESK_GONE_TEXT, DESK_OFF_TEXT, specWorkflowId } from "../src/rules/types.js";
+import { BENCH_GONE_TEXT, BENCH_OFF_TEXT, specWorkflowId } from "../src/rules/types.js";
 import { RELAY_VERSION } from "../src/version.js";
 
 let env: TestWorkflowEnvironment;
@@ -402,7 +402,7 @@ test("a relay with no desk store says nothing about desks in its welcome", async
     agent.send({ type: "desks", desks: [deskEntry()] });
     await sleep(200);
     assert.deepEqual(agent.frames, []);
-    assert.equal(t.relay.hub.desksConnected, false);
+    assert.equal(t.relay.hub.benchesConnected, false);
     await agent.close();
   } finally {
     await t.close();
@@ -415,14 +415,14 @@ test("R2.S3, R6.S1: a desks frame saves each desk, and then the relay pushes the
   try {
     await h.startConfig();
     // The last state of the desk: Claude AI can message it. A message waits while the Mac is offline.
-    await h.desks.report(deskEntry({ open: false, turn: null }));
-    const waiting = await h.desks.send(DESK, { text: "Is CI green on main?" });
+    await h.benches.report(deskEntry({ open: false, turn: null }));
+    const waiting = await h.benches.send(DESK, { text: "Is CI green on main?" });
     const agent = await connectAgent(t.base, AGENT_SECRET, HELLO);
     assert.equal((await agent.next("welcome")).desks, true);
     // No desk frame before the agent's desks frame.
     await sleep(300);
     assert.equal(agent.frames.some((f) => f.type === "desk-message"), false);
-    assert.equal(t.relay.hub.desksConnected, false);
+    assert.equal(t.relay.hub.benchesConnected, false);
 
     agent.send({ type: "desks", desks: [deskEntry(), { repoKey: repoKeyOf("/Users/me/code/site"), repo: "/Users/me/code/site", open: false, turn: null, canMessage: false, reason: "Sync is off for this repo on the Mac." }] });
     const pushed = await agent.next("desk-message");
@@ -432,11 +432,11 @@ test("R2.S3, R6.S1: a desks frame saves each desk, and then the relay pushes the
     assert.deepEqual(pushed.message.desk, DESK);
     assert.equal(pushed.message.text, "Is CI green on main?");
     assert.equal(pushed.message.spec, undefined);
-    assert.equal(t.relay.hub.desksConnected, true);
-    const saved = await h.desks.get(DESK);
+    assert.equal(t.relay.hub.benchesConnected, true);
+    const saved = await h.benches.get(DESK);
     assert.equal(saved?.open, true);
     assert.deepEqual(saved?.turn, { turn: "idle", needsYou: false });
-    const site = await h.desks.get({ repoKey: repoKeyOf("/Users/me/code/site") });
+    const site = await h.benches.get({ repoKey: repoKeyOf("/Users/me/code/site") });
     assert.equal(site?.canMessage, false);
     assert.equal(site?.reason, "Sync is off for this repo on the Mac.");
 
@@ -445,19 +445,19 @@ test("R2.S3, R6.S1: a desks frame saves each desk, and then the relay pushes the
     assert.equal((await agent.next("desk-message")).message.id, waiting.message.id);
     // The repo that the frame no longer lists left Spec Studio: its desk takes no more messages.
     const left = await eventually(async () => {
-      const state = await h.desks.get({ repoKey: repoKeyOf("/Users/me/code/site") });
-      return state?.reason === DESK_GONE_TEXT ? state : null;
+      const state = await h.benches.get({ repoKey: repoKeyOf("/Users/me/code/site") });
+      return state?.reason === BENCH_GONE_TEXT ? state : null;
     });
     assert.equal(left.canMessage, false);
     assert.equal(left.open, false);
 
     // The Mac takes it.
     agent.send({ type: "desk-delivered", desk: DESK, seq: waiting.seq });
-    await eventually(async () => (await h.desks.get(DESK))?.mac.messages.length === 0);
+    await eventually(async () => (await h.benches.get(DESK))?.mac.messages.length === 0);
 
     // A new message goes at once to the desk-capable connection.
-    const next = await h.desks.send(DESK, { text: "Thanks." });
-    assert.equal(t.relay.hub.pushDeskMessage(DESK, next.message), true);
+    const next = await h.benches.send(DESK, { text: "Thanks." });
+    assert.equal(t.relay.hub.pushBenchMessage(DESK, next.message), true);
     assert.equal((await agent.next("desk-message")).message.text, "Thanks.");
     await agent.close();
   } finally {
@@ -471,21 +471,21 @@ test("R2.S4: desk-delivered with an error bounces the message to Claude AI with 
   const t = await h.relay();
   try {
     await h.startConfig();
-    await h.desks.report(deskEntry());
-    const { seq, message } = await h.desks.send(DESK, { text: "Run the tests." });
+    await h.benches.report(deskEntry());
+    const { seq, message } = await h.benches.send(DESK, { text: "Run the tests." });
     const agent = await connectAgent(t.base, AGENT_SECRET, HELLO);
     await agent.next("welcome");
-    agent.send({ type: "desks", desks: [deskEntry({ canMessage: false, reason: DESK_OFF_TEXT })] });
+    agent.send({ type: "desks", desks: [deskEntry({ canMessage: false, reason: BENCH_OFF_TEXT })] });
     await agent.next("desk-message");
-    agent.send({ type: "desk-delivered", desk: { repoKey: DESK.repoKey }, seq, error: DESK_OFF_TEXT });
+    agent.send({ type: "desk-delivered", desk: { repoKey: DESK.repoKey }, seq, error: BENCH_OFF_TEXT });
     const state = await eventually(async () => {
-      const s = await h.desks.get(DESK);
+      const s = await h.benches.get(DESK);
       return s && s.mac.messages.length === 0 && s.coordinator.messages.length === 1 ? s : null;
     });
     const note = state.coordinator.messages[0];
     assert.equal(note.from, "session");
     assert.equal(note.replyTo, message.id);
-    assert.equal(note.text, `The Mac did not take the message: ${DESK_OFF_TEXT}`);
+    assert.equal(note.text, `The Mac did not take the message: ${BENCH_OFF_TEXT}`);
     await agent.close();
   } finally {
     await t.close();
@@ -510,7 +510,7 @@ test("R4.S1, R6.S2: desk-sync adds the replies once and answers desk-synced; a f
     // The same lines again (the agent did not get desk-synced): one copy only.
     agent.send({ type: "desk-sync", desk: DESK, lines });
     assert.deepEqual(await agent.next("desk-synced"), { type: "desk-synced", desk: DESK, line: 2 });
-    const state = await h.desks.get(DESK);
+    const state = await h.benches.get(DESK);
     assert.deepEqual(state?.coordinator.messages.map((m) => [m.id, m.text, m.replyTo ?? null]), [
       ["r1", "CI is green on main.", "abc"],
       ["r2", "Done.", null],
@@ -534,9 +534,9 @@ test("R6.S1: the pending scan pushes a desk message that the send did not push",
     const agent = await connectAgent(t.base, AGENT_SECRET, HELLO);
     await agent.next("welcome");
     agent.send({ type: "desks", desks: [deskEntry()] });
-    await eventually(async () => (await h.desks.get(DESK))?.canMessage === true);
+    await eventually(async () => (await h.benches.get(DESK))?.canMessage === true);
     // A send straight to the store (no push): the scan finds it.
-    const { message } = await h.desks.send(DESK, { text: "Found by the scan." });
+    const { message } = await h.benches.send(DESK, { text: "Found by the scan." });
     const pushed = await agent.next("desk-message", (f) => f.message.id === message.id);
     assert.equal(pushed.message.text, "Found by the scan.");
     // It goes once per resendAfterMs.

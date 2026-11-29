@@ -1,15 +1,15 @@
 // Attachments: files in the private bucket, never in workflow history. Claude AI
 // uploads with upload_attachment (base64); the agent moves files with signed URLs.
 import { createHash, randomUUID } from "node:crypto";
-import { attachmentPrefix, deskAttachmentPrefix } from "./activities.js";
+import { attachmentPrefix, benchAttachmentPrefix } from "./activities.js";
 import type { Bucket } from "./bucket.js";
-import type { Attachment, DeskAddress, SpecAddress } from "./rules/types.js";
+import type { Attachment, BenchAddress, SpecAddress } from "./rules/types.js";
 
-/** The owner of an attachment: a spec, or a desk (`desk: true`). */
-export type AttachmentOwner = SpecAddress | (DeskAddress & { desk: true });
+/** The owner of an attachment: a spec, or a bench (`bench: true`). */
+export type AttachmentOwner = SpecAddress | (BenchAddress & { bench: true });
 
-function isDesk(owner: AttachmentOwner): owner is DeskAddress & { desk: true } {
-  return "desk" in owner && owner.desk === true;
+function isBench(owner: AttachmentOwner): owner is BenchAddress & { bench: true } {
+  return "bench" in owner && owner.bench === true;
 }
 
 export const NO_BUCKET_TEXT = "The relay has no bucket for attachments. The owner of the relay must set the BUCKET settings.";
@@ -44,10 +44,10 @@ export class Attachments {
     return this.o.bucket !== null;
   }
 
-  /** The object key prefix of a spec's or a desk's attachments. */
+  /** The object key prefix of a spec's or a bench's attachments. */
   private prefix(owner: AttachmentOwner): string {
-    return isDesk(owner)
-      ? deskAttachmentPrefix(this.o.deployId, owner.repoKey)
+    return isBench(owner)
+      ? benchAttachmentPrefix(this.o.deployId, owner.repoKey)
       : attachmentPrefix(this.o.deployId, owner.repoKey, owner.slug);
   }
 
@@ -55,7 +55,7 @@ export class Attachments {
     return `${this.prefix(owner)}${randomUUID()}-${safeFilename(filename)}`;
   }
 
-  /** True when the object key belongs to this spec (or desk) of this deploy. */
+  /** True when the object key belongs to this spec (or bench) of this deploy. */
   belongsTo(objectKey: string, owner: AttachmentOwner): boolean {
     return objectKey.startsWith(this.prefix(owner)) && !objectKey.includes("..");
   }
