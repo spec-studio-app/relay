@@ -401,6 +401,13 @@ An older agent sends the old frames, and the relay answers it with the old frame
 
 The relay merges and deploys before the app, so an older app works with a new relay. A new app that sees `"benches": true` in the welcome sends the bench frames. Else it sends the old frames.
 
+Scope benches are an addition to version 3 (`specs/view-benches` in the Spec Studio repo). A view bench, an area bench and the Workspace bench are benches with no repo:
+
+- The relay's `welcome` also has `"scopeBenches": true` when the relay has a bench store. The app sends scope entries only to such a relay. (`"benches": true` cannot say it: relay 0.9.0 already sends it and refuses a scope entry.)
+- A scope entry in the `benches` frame is `{"repoKey":"<scope key>","name":"Plaza","kind":"view"|"area"|"workspace","reach":<n>,"open":<bool>,"turn":{...}|null,"canMessage":<bool>,"reason":<text>|null}`, with no `repo`. The scope key is `view-<id>`, `area-<id>` (the ID is 1 to 64 letters, digits and hyphens) or `workspace`, and `kind` must be the kind of the key. The name is 1 to 200 characters, and `reach` is the number of repos in the bench's reach (an integer of 0 or more). A frame with a scope entry that breaks a rule is not valid. A repo entry stays as it is.
+- The other bench frames (`bench-message`, `bench-delivered`, `bench-sync`, `bench-synced` and `upload-url`) carry `{"repoKey":"<scope key>"}` with no `repo` for a scope bench.
+- A scope bench that a newer `benches` frame leaves out gets the reason "The bench is not in Spec Studio on this Mac.". An older app sends no scope entries, so the relay then has no scope bench that takes messages.
+
 Archived repos are an addition to version 3 (`specs/pause-and-archive` in the Spec Studio repo). The `benches` frame (or the old `desks` frame), and also the hello, can have the field `"archivedRepos":["<repo path>",...]`: the paths of the repos that the user archived in Spec Studio. Send the full list in each `benches` frame, also when it is empty (`[]`), so that an unarchive reaches the relay. The relay keeps the newest list with its time, in the relay config of the store (the document `relay/config`). A frame with no `archivedRepos` field keeps the last list. A list that is not an array of up to 1000 non-empty strings is ignored and logged as `agent_bad_archived_repos`. With no list (an older app), the relay counts no repo as archived.
 
 The shared store is an addition to version 3 (contract 4 of `specs/plugins-are-the-backend` in the Spec Studio repo). It has two optional fields:

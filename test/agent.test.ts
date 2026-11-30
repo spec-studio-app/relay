@@ -4,6 +4,7 @@ type TestWorkflowEnvironment = { teardown(): Promise<void> };
 import { eventually, harness, startTestServer } from "./storeHarness.js";
 import { AGENT_SECRET, callTool, connectAgent, signIn, sleep, startRelay } from "./helpers.js";
 import { repoKeyOf } from "../src/store/address.js";
+import { parseBench, parseBenchReports } from "../src/agent.js";
 import { BENCH_GONE_TEXT, BENCH_OFF_TEXT, specWorkflowId } from "../src/rules/types.js";
 import { RELAY_VERSION } from "../src/version.js";
 
@@ -51,7 +52,7 @@ test("R1.S2: a version 3 hello with no wires gets a welcome, and the relay keeps
     await h.startConfig();
     const agent = await connectAgent(t.base, AGENT_SECRET, HELLO);
     const welcome = await agent.next("welcome");
-    assert.deepEqual(welcome, { type: "welcome", version: 3, relayVersion: RELAY_VERSION, wires: [3], benches: true, desks: true, store: { plugin: "json", storeId: `json:${h.dataDir}` } });
+    assert.deepEqual(welcome, { type: "welcome", version: 3, relayVersion: RELAY_VERSION, wires: [3], benches: true, desks: true, scopeBenches: true, store: { plugin: "json", storeId: `json:${h.dataDir}` } });
     assert.equal(t.relay.hub.wireVersion, 3);
     const repos = await eventually(() => h.configStore.repos());
     assert.deepEqual(repos.repos, HELLO.repos);
@@ -244,7 +245,7 @@ test("R1.S1: a hello with wires and an app version gets a welcome with the commo
   try {
     await h.startConfig();
     const agent = await connectAgent(t.base, AGENT_SECRET, { ...HELLO, agentVersion: "0.1.2", wires: [3] });
-    assert.deepEqual(await agent.next("welcome"), { type: "welcome", version: 3, relayVersion: RELAY_VERSION, wires: [3], benches: true, desks: true, store: { plugin: "json", storeId: `json:${h.dataDir}` } });
+    assert.deepEqual(await agent.next("welcome"), { type: "welcome", version: 3, relayVersion: RELAY_VERSION, wires: [3], benches: true, desks: true, scopeBenches: true, store: { plugin: "json", storeId: `json:${h.dataDir}` } });
     assert.deepEqual(t.relay.hub.lastAgent?.wires, [3]);
     assert.equal(t.relay.hub.lastAgent?.appVersion, "0.1.2");
     assert.equal(t.relay.hub.lastAgent?.compatible, true);
@@ -399,6 +400,7 @@ test("a relay with no desk store says nothing about desks in its welcome", async
     const welcome = await agent.next("welcome");
     assert.equal("desks" in welcome, false);
     assert.equal("benches" in welcome, false);
+    assert.equal("scopeBenches" in welcome, false);
     // A desks frame on such a relay is ignored.
     agent.send({ type: "desks", desks: [deskEntry()] });
     await sleep(200);
@@ -589,4 +591,81 @@ test("the hub keeps a valid archivedRepos list of a desks frame and ignores one 
     await t.close();
     await h.close();
   }
+});
+
+// ---- scope benches (view-benches R1) ----
+
+const scopeEntry = (over: Record<string, unknown> = {}) => ({
+  repoKey: "view-3f2a9c1e-7b4d-4e2a-9f00-1234567890ab",
+  name: "Plaza",
+  kind: "view",
+  reach: 1,
+  open: false,
+  turn: null,
+  canMessage: true,
+  reason: null,
+  ...over,
+});
+
+test("view-benches R1: a benches frame takes a view, an area and the Workspace bench beside a repo bench", () => {
+  const repoEntry = { repoKey: repoKeyOf(REPO), repo: REPO, open: true, turn: { turn: "idle", needsYou: false }, canMessage: true, reason: null };
+  const reports = parseBenchReports([
+    repoEntry,
+    scopeEntry({ repo: "/ignored", turn: { turn: "working", needsYou: true } }),
+    scopeEntry({ repoKey: "area-7", name: "vendgogh", kind: "area", reach: 3 }),
+    scopeEntry({ repoKey: "workspace", name: "Workspace", kind: "workspace", reach: 0, canMessage: false, reason: "Off." }),
+  ]);
+  assert.deepEqual(reports, [
+    { repoKey: repoKeyOf(REPO), repo: REPO, open: true, turn: { turn: "idle", needsYou: false }, canMessage: true, reason: null },
+    {
+      repoKey: "view-3f2a9c1e-7b4d-4e2a-9f00-1234567890ab",
+      scope: { name: "Plaza", kind: "view", reach: 1 },
+      open: false,
+      turn: { turn: "working", needsYou: true },
+      canMessage: true,
+      reason: null,
+    },
+    { repoKey: "area-7", scope: { name: "vendgogh", kind: "area", reach: 3 }, open: false, turn: null, canMessage: true, reason: null },
+    { repoKey: "workspace", scope: { name: "Workspace", kind: "workspace", reach: 0 }, open: false, turn: null, canMessage: false, reason: "Off." },
+  ]);
+  // A repo entry stays as before: the same object, with no scope.
+  assert.equal("scope" in reports![0], false);
+  // The address of a scope bench has no repo; a repo bench keeps its repo.
+  assert.deepEqual(parseBench({ repoKey: "view-abc", repo: "/Users/me/code/app" }), { repoKey: "view-abc" });
+  assert.deepEqual(parseBench({ repoKey: "workspace" }), { repoKey: "workspace" });
+  assert.deepEqual(parseBench({ repoKey: repoKeyOf(REPO), repo: REPO }), { repoKey: repoKeyOf(REPO), repo: REPO });
+});
+
+test("view-benches R1: a benches frame with a bad scope key or a bad scope entry is not valid", () => {
+  const bad: Array<Record<string, unknown>> = [
+    { repoKey: "view-" },
+    { repoKey: "view-a/b" },
+    { repoKey: "view-a_b" },
+    { repoKey: `view-${"a".repeat(65)}` },
+    { repoKey: "views-abc" },
+    { repoKey: "Workspace", kind: "workspace" },
+    { repoKey: "workspace-1", kind: "workspace" },
+    { repoKey: "archived-repos" },
+    { repoKey: "spec-abc" },
+    { name: "" },
+    { name: "x".repeat(201) },
+    { name: 7 },
+    { kind: "area" },
+    { kind: undefined },
+    { reach: -1 },
+    { reach: 1.5 },
+    { reach: "2" },
+    { reach: undefined },
+    { open: "no" },
+    { canMessage: undefined },
+  ];
+  for (const over of bad) {
+    assert.equal(parseBenchReports([scopeEntry(over)]), null, JSON.stringify(over));
+  }
+  assert.equal(parseBench({ repoKey: "view-a/b" }), null);
+  assert.equal(parseBench({ repoKey: "archived-repos" }), null);
+  // The longest key and name are valid.
+  assert.ok(parseBenchReports([scopeEntry({ repoKey: `area-${"A1-".repeat(21)}z`, kind: "area", name: "n".repeat(200) })]));
+  // A repo entry still needs its repo.
+  assert.equal(parseBenchReports([{ repoKey: repoKeyOf(REPO), open: true, canMessage: true }]), null);
 });
