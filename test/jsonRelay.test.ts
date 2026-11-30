@@ -28,16 +28,16 @@ test("relay-plugins-only R2.S1: a relay on the bundled plugin-json pairs, syncs,
   const attachments = new Attachments({ bucket, deployId: "default", maxBytes: 1024 * 1024 });
   const t = await startRelay({
     testAgentPaired: false,
-    agentBackend: storeAgentBackend({ specs: store.specs, desks: store.desks, config: store.config, attachments }),
-    offline: new OfflineTools({ specs: store.specs, desks: store.desks, config: store.config }),
+    agentBackend: storeAgentBackend({ specs: store.specs, benches: store.benches, config: store.config, attachments }),
+    offline: new OfflineTools({ specs: store.specs, benches: store.benches, config: store.config }),
     oauthStore: storeOAuthStore(store.config),
     localTools: (hub) =>
       new MessageTools({
         specs: store.specs,
-        desks: store.desks,
+        benches: store.benches,
         attachments,
         push: (spec, message) => hub.pushMessage(spec, message),
-        pushDesk: (desk, message) => hub.pushDeskMessage(desk, message),
+        pushBench: (bench, message) => hub.pushBenchMessage(bench, message),
         waitMs: 1000,
         archivedRepos: async () => (await store.config.archivedRepos())?.repos ?? null,
       }),

@@ -75,7 +75,7 @@ function relayOn(store: RelayStore, o: { identity?: boolean } = {}) {
   return startRelay({
     agentBackend: storeAgentBackend({
       specs: store.specs,
-      desks: store.desks,
+      benches: store.benches,
       config: store.config,
       attachments,
       ...(o.identity !== false && store.identity ? { identity: () => store.identity!() } : {}),

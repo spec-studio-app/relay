@@ -18,7 +18,7 @@ export interface Attachment {
   sha256: string;
 }
 
-/** The fields that every inbox message has, for a spec or a desk. */
+/** The fields that every inbox message has, for a spec or a bench. */
 export interface InboxMessage {
   id: string;
   seq: number;
@@ -37,7 +37,7 @@ export interface Message extends InboxMessage {
 }
 
 /**
- * The two inboxes of a spec or a desk. `mac`: the messages from Claude AI that
+ * The two inboxes of a spec or a bench. `mac`: the messages from Claude AI that
  * wait for the Mac; the agent's ack removes them. `coordinator`: the messages
  * for Claude AI. Reads do not remove them, so each chat keeps its own cursor.
  * `readUpTo` is the highest seq that any read returned: a message above it is
@@ -356,7 +356,7 @@ export interface RelayConfigState {
   /** The repos from the agent's last hello, and its time. */
   repos: { repos: string[]; at: string } | null;
   /**
-   * The archived repos (paths) from the agent's last desks frame or hello
+   * The archived repos (paths) from the agent's last benches frame or hello
    * that had `archivedRepos`, and its time. Null (or missing, in a state from
    * an older relay) when no agent sent the list: then no repo counts as archived.
    */
@@ -382,52 +382,52 @@ export function initialRelayConfigState(deployId: string, pairCode: { hash: stri
   };
 }
 
-// ---- desk workflow ----
+// ---- bench workflow ----
 
-/** A desk: the repo's own session, with no spec. Its address is the repo key. */
-export interface DeskAddress {
+/** A bench: the repo's own session, with no spec. Its address is the repo key. */
+export interface BenchAddress {
   repoKey: string;
   repo?: string;
 }
 
-/** A message of a desk: `desk` in place of `spec`, and no stage. */
-export interface DeskMessage extends InboxMessage {
-  desk: DeskAddress;
+/** A message of a bench: `bench` in place of `spec`, and no stage. */
+export interface BenchMessage extends InboxMessage {
+  bench: BenchAddress;
 }
 
-/** One entry of the agent's desks frame. */
-export interface DeskReport {
+/** One entry of the agent's benches frame. */
+export interface BenchReport {
   repoKey: string;
   repo: string;
   open: boolean;
   turn: Turn | null;
   canMessage: boolean;
-  /** Why Claude AI cannot message the desk (set when canMessage is false). */
+  /** Why Claude AI cannot message the bench (set when canMessage is false). */
   reason: string | null;
 }
 
 /**
- * The relay's record of a desk: the last state that the agent sent, and the
- * two inboxes. No spec state and no activity events. A desk record lives as
+ * The relay's record of a bench: the last state that the agent sent, and the
+ * two inboxes. No spec state and no activity events. A bench record lives as
  * long as the relay.
  */
-export interface DeskState extends Inboxes<DeskMessage> {
+export interface BenchState extends Inboxes<BenchMessage> {
   deployId: string;
-  desk: DeskAddress;
+  bench: BenchAddress;
   open: boolean;
   turn: Turn | null;
   canMessage: boolean;
   reason: string | null;
-  /** The relay's time of the last desks frame for this desk (null: none yet). */
+  /** The relay's time of the last benches frame for this bench (null: none yet). */
   stateAt: string | null;
-  /** The last reply line of the desk's outbox that the relay applied (0: none). */
+  /** The last reply line of the bench's outbox that the relay applied (0: none). */
   line: number;
   /** Continue as new after this many updates in one run. */
   updateLimit: number;
 }
 
-/** Memo of a desk workflow: what lists show without a query. */
-export interface DeskMemo {
+/** Memo of a bench workflow: what lists show without a query. */
+export interface BenchMemo {
   repo: string | null;
   open: boolean;
   turn: Turn | null;
@@ -439,28 +439,28 @@ export interface DeskMemo {
 }
 
 /**
- * The reason of a desk whose repo is not in the Mac's last desks frame (the
+ * The reason of a bench whose repo is not in the Mac's last benches frame (the
  * user removed or moved the repo). The same text as the agent's.
  */
-export const DESK_GONE_TEXT = "The repo is not in Spec Studio on this Mac.";
+export const BENCH_GONE_TEXT = "The repo is not in Spec Studio on this Mac.";
 
 /**
- * The reason of a desk whose repo is not in the Mac's last desks frame because
+ * The reason of a bench whose repo is not in the Mac's last benches frame because
  * the user archived it (the repo is in the frame's `archivedRepos`).
  */
-export const DESK_ARCHIVED_TEXT = "The repo is archived.";
+export const BENCH_ARCHIVED_TEXT = "The repo is archived.";
 
-/** The refusal of send_message to the desk of an archived repo. */
-export const DESK_ARCHIVED_REFUSAL = "The repo is archived. Unarchive it in Spec Studio to message its desk.";
+/** The refusal of send_message to the bench of an archived repo. */
+export const BENCH_ARCHIVED_REFUSAL = "The repo is archived. Unarchive it in Spec Studio to message its bench.";
 
-/** The refusal when Claude AI cannot message a desk and the agent gave no reason. */
-export const DESK_OFF_TEXT =
-  "Claude AI cannot message this desk. The user can turn it on in Spec Studio, Settings, Remote Relay.";
+/** The refusal when Claude AI cannot message a bench and the agent gave no reason. */
+export const BENCH_OFF_TEXT =
+  "Claude AI cannot message this bench. The user can turn it on in Spec Studio, Settings, Remote Relay.";
 
-export function initialDeskState(deployId: string, desk: DeskAddress, updateLimit = DEFAULT_UPDATE_LIMIT): DeskState {
+export function initialBenchState(deployId: string, bench: BenchAddress, updateLimit = DEFAULT_UPDATE_LIMIT): BenchState {
   return {
     deployId,
-    desk: { repoKey: desk.repoKey, ...(desk.repo ? { repo: desk.repo } : {}) },
+    bench: { repoKey: bench.repoKey, ...(bench.repo ? { repo: bench.repo } : {}) },
     open: false,
     turn: null,
     canMessage: false,
@@ -474,9 +474,60 @@ export function initialDeskState(deployId: string, desk: DeskAddress, updateLimi
 }
 
 /**
- * The ID of a desk workflow. The deploy ID is in it, so two relays on one
- * namespace never share a desk workflow.
+ * The ID of a bench workflow. The deploy ID is in it, so two relays on one
+ * namespace never share a bench workflow.
  */
 export function deskWorkflowId(deployId: string, repoKey: string): string {
   return `desk-${deployId}-${repoKey}`;
+}
+
+/**
+ * A bench state in the old shape, as the desk workflow of the Temporal store
+ * and the `desks` collection kept it: `desk` in place of `bench`, in the state
+ * and in each message.
+ */
+export type OldDeskState = Omit<BenchState, "bench" | "mac" | "coordinator"> & {
+  desk: BenchAddress;
+  mac: { nextSeq: number; messages: Array<Omit<BenchMessage, "bench"> & { desk: BenchAddress }> };
+  coordinator: { nextSeq: number; messages: Array<Omit<BenchMessage, "bench"> & { desk: BenchAddress }>; readUpTo: number };
+};
+
+/** A bench message in the old shape (`desk` in place of `bench`). */
+export type OldDeskMessage = Omit<BenchMessage, "bench"> & { desk: BenchAddress };
+
+/** The old shape of a bench message from the new one: what an old agent reads. */
+export function oldDeskMessage(m: BenchMessage): OldDeskMessage {
+  const { bench, ...rest } = m;
+  return { ...rest, desk: bench };
+}
+
+/**
+ * The bench state from a stored value in the old or the new shape. A value in
+ * the new shape stays as it is. This function has no Node API: the desk
+ * workflow runs it in the workflow sandbox.
+ */
+export function benchStateOf(raw: BenchState | OldDeskState): BenchState {
+  if ("bench" in raw) return raw;
+  const fix = (m: OldDeskMessage): BenchMessage => {
+    const { desk, ...rest } = m;
+    return { ...rest, bench: desk } as BenchMessage;
+  };
+  const { desk, mac, coordinator, ...rest } = raw;
+  return {
+    ...rest,
+    bench: desk,
+    mac: { ...mac, messages: mac.messages.map(fix) },
+    coordinator: { ...coordinator, messages: coordinator.messages.map(fix) },
+  } as BenchState;
+}
+
+/** The old shape of a bench state: the inverse of benchStateOf. */
+export function oldDeskStateOf(s: BenchState): OldDeskState {
+  const { bench, mac, coordinator, ...rest } = s;
+  return {
+    ...rest,
+    desk: bench,
+    mac: { ...mac, messages: mac.messages.map(oldDeskMessage) },
+    coordinator: { ...coordinator, messages: coordinator.messages.map(oldDeskMessage) },
+  };
 }

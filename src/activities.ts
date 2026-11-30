@@ -13,14 +13,14 @@ export function attachmentPrefix(deployId: string, repoKey: string, slug: string
 }
 
 /**
- * The segment of a desk in an object key, in place of the slug. A slug starts
+ * The segment of a bench in an object key, in place of the slug. The value stays "_desk": the object keys of old files have it. A slug starts
  * with a letter or a digit, so no slug can be this segment.
  */
-export const DESK_SEGMENT = "_desk";
+export const BENCH_SEGMENT = "_desk";
 
-/** The object key prefix of a desk's attachments. */
-export function deskAttachmentPrefix(deployId: string, repoKey: string): string {
-  return `${deployId}/${repoKey}/${DESK_SEGMENT}/`;
+/** The object key prefix of a bench's attachments. */
+export function benchAttachmentPrefix(deployId: string, repoKey: string): string {
+  return `${deployId}/${repoKey}/${BENCH_SEGMENT}/`;
 }
 
 export function createActivities(deps: { bucket: Bucket | null; log: Logger }): Activities {

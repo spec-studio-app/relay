@@ -8,8 +8,8 @@
 // This file runs in the workflow sandbox: keep it free of Node APIs.
 import { defineUpdate, makeContinueAsNewFunc } from "@temporalio/workflow";
 import type { Bound } from "./bound.js";
-import type { DeskState, RelayConfigState, SpecWorkflowState } from "../rules/types.js";
-import { configDocument, deskDocument, specDocument, type LaidOut } from "../store/plugin/layout.js";
+import type { BenchState, RelayConfigState, SpecWorkflowState } from "../rules/types.js";
+import { configDocument, legacyDeskDocument, specDocument, type LaidOut } from "../store/plugin/layout.js";
 
 /** The plugin's workflow type. */
 export const PLUGIN_WORKFLOW_TYPE = "SpecStudioEntity";
@@ -28,8 +28,8 @@ export function specDocuments(s: SpecWorkflowState): HandoffDoc[] {
   return [specDocument(s, Date.now())];
 }
 
-export function deskDocuments(s: DeskState): HandoffDoc[] {
-  return [deskDocument(s)];
+export function benchDocuments(s: BenchState): HandoffDoc[] {
+  return [legacyDeskDocument(s)];
 }
 
 export function configDocuments(s: RelayConfigState): HandoffDoc[] {

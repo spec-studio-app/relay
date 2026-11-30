@@ -3,23 +3,23 @@
 import type { Attachments, UploadUrlAnswer } from "./attachments.js";
 import type { SyncInput, SyncResult } from "./rules/specRules.js";
 import type { StoreIdentity, StoreSyncInput } from "./store/types.js";
-import type { DeskSyncLine, DeskSyncResult } from "./rules/deskRules.js";
-import type { DeskAddress, DeskMessage, DeskReport, Message, SpecAddress, Turn } from "./rules/types.js";
+import type { BenchSyncLine, BenchSyncResult } from "./rules/benchRules.js";
+import type { BenchAddress, BenchMessage, BenchReport, Message, SpecAddress, Turn } from "./rules/types.js";
 
-/** What the hub needs for the desks. A relay with it says "desks": true in its welcome. */
-export interface DeskBackend {
-  /** The agent's desks frame: save each desk. */
-  report(desks: DeskReport[]): Promise<void>;
-  /** Every desk record, with its repo and its reason. */
+/** What the hub needs for the benches. A relay with it says "benches": true in its welcome. */
+export interface BenchBackend {
+  /** The agent's benches frame: save each bench. */
+  report(benches: BenchReport[]): Promise<void>;
+  /** Every bench record, with its repo and its reason. */
   list?(): Promise<Array<{ repoKey: string; repo: string | null; reason: string | null }>>;
-  /** The agent wrote a desk message to disk, or refused it with an error. */
-  ack(desk: DeskAddress, seq: number, error?: string): Promise<void>;
-  /** The desk's reply lines (desk-sync). */
-  sync(desk: DeskAddress, lines: DeskSyncLine[]): Promise<DeskSyncResult>;
-  /** A signed PUT URL for a desk attachment (upload-url with desk). */
-  uploadUrl(desk: DeskAddress, filename: string, contentType: string, size: number): Promise<UploadUrlAnswer>;
-  /** Every desk message that waits for the Mac, in seq order per desk. */
-  pendingForMac(): Promise<Array<{ desk: DeskAddress; message: DeskMessage }>>;
+  /** The agent wrote a bench message to disk, or refused it with an error. */
+  ack(bench: BenchAddress, seq: number, error?: string): Promise<void>;
+  /** The bench's reply lines (bench-sync). */
+  sync(bench: BenchAddress, lines: BenchSyncLine[]): Promise<BenchSyncResult>;
+  /** A signed PUT URL for a bench attachment (upload-url with bench). */
+  uploadUrl(bench: BenchAddress, filename: string, contentType: string, size: number): Promise<UploadUrlAnswer>;
+  /** Every bench message that waits for the Mac, in seq order per bench. */
+  pendingForMac(): Promise<Array<{ bench: BenchAddress; message: BenchMessage }>>;
 }
 
 export interface AgentBackend {
@@ -27,7 +27,7 @@ export interface AgentBackend {
   verifyAgent(hash: string): Promise<boolean>;
   /** A hello of the current wire version: keep the repos and the time. */
   hello(repos: string[], at: Date): Promise<void>;
-  /** The archived repos (paths) from a desks frame or a hello with `archivedRepos`: keep them and the time. */
+  /** The archived repos (paths) from a benches frame or a hello with `archivedRepos`: keep them and the time. */
   archivedRepos?(repos: string[], at: Date): Promise<void>;
   sync(spec: SpecAddress, input: Omit<SyncInput, "at">): Promise<SyncResult>;
   /**
@@ -55,8 +55,8 @@ export interface AgentBackend {
   downloadUrl(objectKey: string): Promise<string | null>;
   /** Every message that waits for the Mac, in seq order per spec. */
   pendingForMac(): Promise<Array<{ spec: SpecAddress; message: Message }>>;
-  /** The desks. Without it the relay does not say that it knows desks. */
-  desks?: DeskBackend;
+  /** The benches. Without it the relay does not say that it knows benches. */
+  benches?: BenchBackend;
 }
 
 export { storeAgentBackend } from "./store/adapters.js";

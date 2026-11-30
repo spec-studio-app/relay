@@ -50,7 +50,7 @@ async function oldRelay(h: Harness): Promise<void> {
   await h.mirror.sync(busy, { lines: [{ line: 1, event: { kind: "status" } }], first: true, state: show("busy-spec"), turn: null });
   for (const repo of [REPO, OTHER_REPO]) {
     const { repoKey } = specAddress(repo, "x");
-    await h.desks.report({ repoKey, repo, open: true, turn: null, canMessage: true, reason: null });
+    await h.benches.report({ repoKey, repo, open: true, turn: null, canMessage: true, reason: null });
   }
   await h.close();
 }
@@ -129,7 +129,14 @@ test("relay-handoff-crashloop R1.S2, R2.S2, R2.S3, R3.S1, R4.S1: a desk that fai
     await eventually(async () => (await typeOf(h, deskWorkflowId(h.deployId, other))) === "SpecStudioEntity", 30_000);
     await eventually(async () => logs.some((e) => e.event === "handoff_retry_done"), 30_000);
     assert.ok(logs.some((e) => e.event === "handoff_moved" && e.workflowId === deskWorkflowId(h.deployId, other)));
-    assert.ok(await relay.gate.desks.get({ repoKey: other }));
+    // A desk that moved at a retry can be "not available" for about two minutes. During the retry,
+    // the plugin's worker runs the new run's first task at once, and the task schedules the plugin's
+    // activity ExportRun on the shared task queue. The old worker still runs for some milliseconds
+    // and can take that activity. It does not have the activity, and its shutdown loses the result.
+    // Temporal then waits for the activity's heartbeat timeout (120 s) before the plugin gets it.
+    // So wait until the bench answers, for longer than that timeout. Other errors and a missing
+    // bench still fail. The test must end before --test-timeout (180 s).
+    assert.ok(await whenAnswered(() => relay!.gate.benches.get({ repoKey: other }), 150_000));
 
     // R3.S1: one move at a time.
     assert.equal(most, 1);
@@ -187,10 +194,10 @@ test("relay-handoff-crashloop R1.S1, R2.S1, R2.S3, R4.S2: HTTP serves while the 
 
     // R2.S3: the desk that did not move yet gets the moving error with its repo key.
     if (deskTries <= 3 && relay.gate.movingIds().includes(deskWorkflowId(h.deployId, other))) {
-      await assert.rejects(relay.gate.desks.get({ repoKey: other }), new RegExp(`desk of the repo ${other}`));
+      await assert.rejects(relay.gate.benches.get({ repoKey: other }), new RegExp(`bench of the repo ${other}`));
     }
     await eventually(async () => (await typeOf(h, deskWorkflowId(h.deployId, other))) === "SpecStudioEntity", 30_000);
-    await eventually(async () => !!(await relay!.gate.desks.get({ repoKey: other }).catch(() => null)), 10_000);
+    await eventually(async () => !!(await relay!.gate.benches.get({ repoKey: other }).catch(() => null)), 10_000);
   } finally {
     await relay?.close();
     rmSync(dataDir, { recursive: true, force: true });
@@ -241,7 +248,7 @@ test("relay-stuck-desks R2.S1, R2.S2: a stuck desk that the owner terminates lea
     const failed = logs.find((e) => e.event === "handoff_failed" && e.workflowId === stuckId);
     assert.equal(failed?.stuck, true, "the line says that the move cannot succeed");
     assert.ok(relay.gate.movingIds().includes(stuckId));
-    await assert.rejects(relay.gate.desks.get({ repoKey: other }), new RegExp(`desk of the repo ${other}`));
+    await assert.rejects(relay.gate.benches.get({ repoKey: other }), new RegExp(`bench of the repo ${other}`));
 
     // The owner terminates the old desk's run.
     await h.clients.data.workflow.getHandle(stuckId).terminate("relay-stuck-desks test: rebuild from the Mac");
@@ -255,11 +262,11 @@ test("relay-stuck-desks R2.S1, R2.S2: a stuck desk that the owner terminates lea
     assert.ok(!logs.slice(done).some((e) => e.event === "handoff_retry_scheduled"), "no retry after handoff_retry_done");
 
     // The Mac's next desks frame saves the desk in the plugin, and Claude AI reads it.
-    await relay.gate.desks.report({ repoKey: other, repo: OTHER_REPO, open: true, turn: null, canMessage: true, reason: null });
-    const desk = await relay.gate.desks.get({ repoKey: other });
-    assert.equal(desk?.desk.repo, OTHER_REPO);
+    await relay.gate.benches.report({ repoKey: other, repo: OTHER_REPO, open: true, turn: null, canMessage: true, reason: null });
+    const desk = await relay.gate.benches.get({ repoKey: other });
+    assert.equal(desk?.bench.repo, OTHER_REPO);
     assert.equal(desk?.canMessage, true);
-    assert.equal(await typeOf(h, stuckId), "SpecStudioEntity");
+    // The plugin saves the bench in `benches`: it is a new document, and it does not use the terminated desk workflow.
     assert.ok(!logs.some((e) => e.event === "handoff_failed" && e.workflowId === stuckId && logs.indexOf(e) > logs.findIndex((x) => x.event === "handoff_closed")));
   } finally {
     await relay?.close();

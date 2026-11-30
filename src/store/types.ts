@@ -7,14 +7,14 @@ import type { Logger } from "../log.js";
 import type { PayloadKey } from "../config.js";
 import type { ListFilter, ReadResult, StateInput, SyncInput, SyncResult } from "../rules/specRules.js";
 import type { TokenPair } from "../rules/configRules.js";
-import type { DeskListFilter, DeskReadResult, DeskSyncLine, DeskSyncResult } from "../rules/deskRules.js";
+import type { BenchListFilter, BenchReadResult, BenchSyncLine, BenchSyncResult } from "../rules/benchRules.js";
 import type {
   Attachment,
-  DeskAddress,
-  DeskMemo,
-  DeskMessage,
-  DeskReport,
-  DeskState,
+  BenchAddress,
+  BenchMemo,
+  BenchMessage,
+  BenchReport,
+  BenchState,
   Message,
   RelayConfigState,
   SpecAddress,
@@ -24,7 +24,7 @@ import type {
   StoredToken,
 } from "../rules/types.js";
 
-export type { DeskListFilter, ListFilter, TokenPair };
+export type { BenchListFilter, ListFilter, TokenPair };
 
 export type StoreKind = "json" | "temporal" | "plugin";
 
@@ -101,31 +101,31 @@ export interface SpecStore {
   list(filter?: ListFilter): Promise<ListedSpec[]>;
 }
 
-export interface ListedDesk {
+export interface ListedBench {
   repoKey: string;
-  memo: DeskMemo;
+  memo: BenchMemo;
 }
 
 /**
- * The desk of each repo: its last state from the agent and its two inboxes.
- * The errors are the ones in store/errors.ts: DeskNotFoundError and
- * DeskRefusedError. A desk is never a spec: SpecStore.list never shows one.
+ * The bench of each repo: its last state from the agent and its two inboxes.
+ * The errors are the ones in store/errors.ts: BenchNotFoundError and
+ * BenchRefusedError. A bench is never a spec: SpecStore.list never shows one.
  */
-export interface DeskStore {
-  /** One entry of the agent's desks frame. It makes the desk when the store has none. */
-  report(report: DeskReport): Promise<void>;
-  /** The desk's state, or null when the store has no such desk. */
-  get(desk: { repoKey: string }): Promise<DeskState | null>;
-  /** Add a message from Claude AI to the desk's Mac inbox. Refused when Claude AI cannot message the desk. */
-  send(desk: { repoKey: string }, input: { text: string; replyTo?: string; attachments?: Attachment[] }): Promise<{ seq: number; message: DeskMessage }>;
+export interface BenchStore {
+  /** One entry of the agent's benches frame. It makes the bench when the store has none. */
+  report(report: BenchReport): Promise<void>;
+  /** The bench's state, or null when the store has no such bench. */
+  get(bench: { repoKey: string }): Promise<BenchState | null>;
+  /** Add a message from Claude AI to the bench's Mac inbox. Refused when Claude AI cannot message the bench. */
+  send(bench: { repoKey: string }, input: { text: string; replyTo?: string; attachments?: Attachment[] }): Promise<{ seq: number; message: BenchMessage }>;
   /** The Mac wrote the message to disk (or refused it with an error). */
-  ack(desk: { repoKey: string }, seq: number, error?: string): Promise<{ removed: boolean }>;
-  /** The desk's reply lines (desk-sync). It makes the desk when the store has none. */
-  sync(desk: DeskAddress, lines: DeskSyncLine[]): Promise<DeskSyncResult>;
+  ack(bench: { repoKey: string }, seq: number, error?: string): Promise<{ removed: boolean }>;
+  /** The bench's reply lines (bench-sync). It makes the bench when the store has none. */
+  sync(bench: BenchAddress, lines: BenchSyncLine[]): Promise<BenchSyncResult>;
   /** Messages for Claude AI after the cursor. Waits up to waitMs for a new one. */
-  read(desk: { repoKey: string }, after: number | undefined, waitMs: number, unreadOnly?: boolean): Promise<DeskReadResult>;
-  /** The desks of this relay, with their summaries. */
-  list(filter?: DeskListFilter): Promise<ListedDesk[]>;
+  read(bench: { repoKey: string }, after: number | undefined, waitMs: number, unreadOnly?: boolean): Promise<BenchReadResult>;
+  /** The benches of this relay, with their summaries. */
+  list(filter?: BenchListFilter): Promise<ListedBench[]>;
 }
 
 /** The pairing, the repos of the agent's hello, and the OAuth clients and tokens. */
@@ -171,7 +171,7 @@ export interface StoreStartResult {
 export interface RelayStore {
   kind: StoreKind;
   specs: SpecStore;
-  desks: DeskStore;
+  benches: BenchStore;
   config: RelayConfigStore;
   /**
    * The plugin's name and storeId, from its last handshake. Null when the
