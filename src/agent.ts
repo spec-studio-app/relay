@@ -1274,6 +1274,13 @@ export const MAX_BENCH_NAME = 200;
 /** The most benches that one benches frame may carry. */
 export const MAX_BENCHES = 500;
 
+/** The first `max` UTF-16 units of a name, without half of a surrogate pair at the end. */
+function cutName(name: string, max: number): string {
+  if (name.length <= max) return name;
+  const code = name.charCodeAt(max - 1);
+  return name.slice(0, code >= 0xd800 && code <= 0xdbff ? max - 1 : max);
+}
+
 /** The entries of a benches frame (or of a desks frame). Null when an entry breaks a rule. */
 export function parseBenchReports(value: unknown): BenchReport[] | null {
   if (!Array.isArray(value) || value.length > MAX_BENCHES) return null;
@@ -1290,7 +1297,7 @@ export function parseBenchReports(value: unknown): BenchReport[] | null {
       // A name over the limit is cut, not refused: one long view name must not stop every bench.
       const { reach } = item;
       if (typeof item.name !== "string" || item.name.length === 0) return null;
-      const name = Array.from(item.name).slice(0, MAX_BENCH_NAME).join("");
+      const name = cutName(item.name, MAX_BENCH_NAME);
       if (item.kind !== kind || typeof reach !== "number" || !Number.isInteger(reach) || reach < 0) return null;
       out.push({ repoKey: bench.repoKey, scope: { name, kind, reach }, open: item.open, turn: parseTurn(item.turn), canMessage: item.canMessage, reason });
       continue;

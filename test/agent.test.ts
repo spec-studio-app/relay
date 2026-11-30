@@ -669,6 +669,9 @@ test("view-benches R1: a benches frame with a bad scope key or a bad scope entry
   const long = parseBenchReports([scopeEntry({ name: "n".repeat(300) }), { repoKey: repoKeyOf(REPO), repo: REPO, open: true, canMessage: true }]);
   assert.equal(long?.length, 2);
   assert.equal(long?.[0].scope?.name.length, 200);
+  // An emoji name is cut in UTF-16 units, with no half emoji at the end.
+  const emoji = parseBenchReports([scopeEntry({ name: "🪑".repeat(150) })]);
+  assert.equal(emoji?.[0].scope?.name, "🪑".repeat(100));
   // A repo entry still needs its repo.
   assert.equal(parseBenchReports([{ repoKey: repoKeyOf(REPO), open: true, canMessage: true }]), null);
 });
