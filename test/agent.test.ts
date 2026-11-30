@@ -648,7 +648,6 @@ test("view-benches R1: a benches frame with a bad scope key or a bad scope entry
     { repoKey: "archived-repos" },
     { repoKey: "spec-abc" },
     { name: "" },
-    { name: "x".repeat(201) },
     { name: 7 },
     { kind: "area" },
     { kind: undefined },
@@ -666,6 +665,10 @@ test("view-benches R1: a benches frame with a bad scope key or a bad scope entry
   assert.equal(parseBench({ repoKey: "archived-repos" }), null);
   // The longest key and name are valid.
   assert.ok(parseBenchReports([scopeEntry({ repoKey: `area-${"A1-".repeat(21)}z`, kind: "area", name: "n".repeat(200) })]));
+  // A longer name is cut to the limit, and the frame keeps its other benches.
+  const long = parseBenchReports([scopeEntry({ name: "n".repeat(300) }), { repoKey: repoKeyOf(REPO), repo: REPO, open: true, canMessage: true }]);
+  assert.equal(long?.length, 2);
+  assert.equal(long?.[0].scope?.name.length, 200);
   // A repo entry still needs its repo.
   assert.equal(parseBenchReports([{ repoKey: repoKeyOf(REPO), open: true, canMessage: true }]), null);
 });

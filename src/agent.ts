@@ -1287,8 +1287,10 @@ export function parseBenchReports(value: unknown): BenchReport[] | null {
     const kind = scopeKindOf(bench.repoKey);
     if (kind) {
       // A scope bench: a name, the kind of its key, and the number of repos in its reach.
-      const { name, reach } = item;
-      if (typeof name !== "string" || name.length === 0 || name.length > MAX_BENCH_NAME) return null;
+      // A name over the limit is cut, not refused: one long view name must not stop every bench.
+      const { reach } = item;
+      if (typeof item.name !== "string" || item.name.length === 0) return null;
+      const name = Array.from(item.name).slice(0, MAX_BENCH_NAME).join("");
       if (item.kind !== kind || typeof reach !== "number" || !Number.isInteger(reach) || reach < 0) return null;
       out.push({ repoKey: bench.repoKey, scope: { name, kind, reach }, open: item.open, turn: parseTurn(item.turn), canMessage: item.canMessage, reason });
       continue;
