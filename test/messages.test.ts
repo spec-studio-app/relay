@@ -5,7 +5,8 @@ type TestWorkflowEnvironment = { teardown(): Promise<void> };
 import { eventually, harness, startTestServer } from "./storeHarness.js";
 import { AGENT_SECRET, callTool, connectAgent, mcpRequest, signIn } from "./helpers.js";
 import { repoKeyOf, specAddress } from "../src/store/address.js";
-import { BENCH_ARCHIVED_REFUSAL, BENCH_ARCHIVED_TEXT, BENCH_GONE_TEXT, BENCH_OFF_TEXT } from "../src/rules/types.js";
+import { BENCH_ARCHIVED_REFUSAL, BENCH_ARCHIVED_TEXT, BENCH_GONE_TEXT, BENCH_OFF_TEXT, SCOPE_BENCH_GONE_TEXT, type BenchKind } from "../src/rules/types.js";
+import { NO_SCOPE_BENCHES_TEXT } from "../src/messages.js";
 
 let env: TestWorkflowEnvironment;
 before(async () => {
@@ -805,6 +806,196 @@ test("send_message to a spec of an archived repo says that the repo is archived,
     const after = await callTool(t.base, accessToken, "send_message", { repo: REPO, slug: "plain", text: "Again." });
     assert.ok(!after.content[0].text.includes("\n"));
     assert.equal(json(after).archived, undefined);
+  } finally {
+    await t.close();
+    await h.close();
+  }
+});
+
+// ---- view, area and Workspace benches (view-benches R1) ----
+
+function scopeOf(repoKey: string, name: string, kind: BenchKind, reach: number, over: Record<string, unknown> = {}) {
+  return { repoKey, scope: { name, kind, reach }, open: false, turn: null, canMessage: true, reason: null as string | null, ...over };
+}
+
+test("view-benches R1.S3: list_benches lists the view, area and Workspace benches that the Mac reported, and no repo bench", async () => {
+  const h = await harness(env);
+  const t = await h.relay();
+  try {
+    const { accessToken } = await signIn(t.base);
+    await h.benches.report(deskOf(REPO));
+    // An older Spec Studio reports no scope bench.
+    const none = await callTool(t.base, accessToken, "list_benches", {});
+    assert.equal(none.isError, undefined, none.content[0].text);
+    assert.equal(none.content[0].text, NO_SCOPE_BENCHES_TEXT);
+
+    await h.benches.report(scopeOf("view-plaza1", "Plaza", "view", 1));
+    await h.benches.report(scopeOf("view-driver", "driver app", "view", 2, { open: true, turn: { turn: "working", needsYou: false } }));
+    await h.benches.report(scopeOf("area-vend", "vendgogh", "area", 3));
+    await h.benches.report(scopeOf("workspace", "Workspace", "workspace", 5, { turn: { turn: "waiting", needsYou: true } }));
+    // A view that the user deleted: the bench is gone and not in the list.
+    await h.benches.report(scopeOf("view-old", "Old", "view", 0, { canMessage: false, reason: SCOPE_BENCH_GONE_TEXT }));
+    const listed = await eventually(async () => {
+      const result = await callTool(t.base, accessToken, "list_benches", {});
+      return result.content[0].text.startsWith("{") && JSON.parse(result.content[0].text).benches.length === 4 ? JSON.parse(result.content[0].text) : null;
+    });
+    assert.deepEqual(
+      listed.benches.map((b: any) => [b.bench, b.kind, b.reach, b.open, b.turn, b.canMessage]),
+      [
+        ["Workspace", "workspace", 5, false, { turn: "waiting", needsYou: true }, true],
+        ["vendgogh", "area", 3, false, null, true],
+        ["driver app", "view", 2, true, { turn: "working", needsYou: false }, true],
+        ["Plaza", "view", 1, false, null, true],
+      ],
+    );
+    assert.equal(listed.benches[0].repo, undefined);
+    assert.match(listed.benches[0].stateAt, /^\d{4}-\d\d-\d\dT/);
+  } finally {
+    await t.close();
+    await h.close();
+  }
+});
+
+test("view-benches R1.S3: send_message with a bench name queues a bench message for view-<id>, and the Mac gets it with the scope key", async () => {
+  const h = await harness(env);
+  const t = await h.relay();
+  const VIEW = { repoKey: "view-3f2a9c1e-7b4d" };
+  try {
+    await h.benches.report(scopeOf(VIEW.repoKey, "Plaza", "view", 1));
+    const { accessToken } = await signIn(t.base);
+    // No agent: the message waits for the Mac.
+    const offline = await callTool(t.base, accessToken, "send_message", { bench: "Plaza", text: "Which specs are left?" });
+    assert.equal(offline.isError, undefined, offline.content[0].text);
+    const queued = json(offline);
+    assert.equal(queued.seq, 1);
+    assert.deepEqual(queued.bench, { name: "Plaza", kind: "view" });
+    assert.match(queued.note, /queued for the view bench Plaza\. It waits for the Mac/);
+    const state = await h.benches.get(VIEW);
+    assert.deepEqual(state?.mac.messages.map((m) => [m.text, m.bench]), [["Which specs are left?", VIEW]]);
+
+    // An agent that sends benches gets the next message at once, with the scope key and no repo.
+    await h.startConfig();
+    const agent = await connectAgent(t.base, AGENT_SECRET, HELLO());
+    await agent.next("welcome");
+    agent.send({ type: "benches", benches: [deskOf(REPO), { ...VIEW, name: "Plaza", kind: "view", reach: 1, open: false, turn: null, canMessage: true, reason: null }] });
+    assert.deepEqual((await agent.next("bench-message", (f) => f.seq === 1)).bench, VIEW);
+    // The name with no case, and "<kind> <name>", work too.
+    const online = json(await callTool(t.base, accessToken, "send_message", { bench: "VIEW  plaza", text: "And the screenshots?" }));
+    assert.equal(online.seq, 2);
+    assert.equal(online.note, "The message is queued for the view bench Plaza.");
+    const pushed = await agent.next("bench-message", (f) => f.seq === 2);
+    assert.deepEqual(pushed.bench, VIEW);
+    assert.deepEqual(pushed.message.bench, VIEW);
+    assert.equal(pushed.message.text, "And the screenshots?");
+    await agent.close();
+
+    // A bench with a repo or a slug is refused, and the repo bench gets nothing.
+    for (const extra of [{ repo: REPO }, { slug: "icon" }]) {
+      const both = await callTool(t.base, accessToken, "send_message", { bench: "Plaza", text: "x", ...extra });
+      assert.equal(both.isError, true);
+      assert.equal(both.content[0].text, "Give the bench or the repo, not both. A bench takes no slug.");
+    }
+    assert.equal((await h.benches.get({ repoKey: repoKeyOf(REPO) }))?.mac.messages.length, 0);
+    // No bench has the name: the refusal points to list_benches.
+    const unknown = await callTool(t.base, accessToken, "send_message", { bench: "Nope", text: "x" });
+    assert.equal(unknown.isError, true);
+    assert.match(unknown.content[0].text, /no view, area or Workspace bench with the name "Nope"\. Call list_benches/);
+  } finally {
+    await t.close();
+    await h.close();
+  }
+});
+
+test("view-benches R1.S3: a name that fits two benches is refused with each kind and name; the kind picks one", async () => {
+  const h = await harness(env);
+  const t = await h.relay();
+  try {
+    await h.benches.report(scopeOf("area-vend", "vendgogh", "area", 3));
+    await h.benches.report(scopeOf("view-vend", "vendgogh", "view", 2));
+    await h.benches.report(scopeOf("workspace", "Workspace", "workspace", 5, { canMessage: false, reason: "Sync is off on the Mac." }));
+    const { accessToken } = await signIn(t.base);
+    const both = await callTool(t.base, accessToken, "send_message", { bench: "vendgogh", text: "Hello" });
+    assert.equal(both.isError, true);
+    assert.equal(
+      both.content[0].text,
+      'More than one bench has the name "vendgogh": "area vendgogh", "view vendgogh". Give the kind and the name, for example "area vendgogh".',
+    );
+    const read = await callTool(t.base, accessToken, "read_messages", { bench: "vendgogh" });
+    assert.equal(read.isError, true);
+    assert.match(read.content[0].text, /More than one bench has the name/);
+    assert.equal((await h.benches.get({ repoKey: "area-vend" }))?.mac.messages.length, 0);
+    assert.equal((await h.benches.get({ repoKey: "view-vend" }))?.mac.messages.length, 0);
+
+    const view = json(await callTool(t.base, accessToken, "send_message", { bench: "view vendgogh", text: "Hello view" }));
+    assert.deepEqual(view.bench, { name: "vendgogh", kind: "view" });
+    assert.deepEqual((await h.benches.get({ repoKey: "view-vend" }))?.mac.messages.map((m) => m.text), ["Hello view"]);
+    assert.equal((await h.benches.get({ repoKey: "area-vend" }))?.mac.messages.length, 0);
+
+    // A bench that Claude AI cannot message: the same refusal as for the bench of a repo.
+    const off = await callTool(t.base, accessToken, "send_message", { bench: "Workspace", text: "Hello" });
+    assert.equal(off.isError, true);
+    assert.equal(off.content[0].text, "Sync is off on the Mac.");
+  } finally {
+    await t.close();
+    await h.close();
+  }
+});
+
+test("view-benches R1.S3: read_messages with a bench name gives that bench's replies, and the unread list names the bench", async () => {
+  const h = await harness(env);
+  const t = await h.relay();
+  const VIEW = { repoKey: "view-plaza2" };
+  try {
+    await h.benches.report(scopeOf(VIEW.repoKey, "Plaza", "view", 1));
+    await h.benches.sync(VIEW, [{ line: 1, event: { t: "2026-11-30T10:00:00Z", kind: "message", id: "p1", text: "Two specs are left.", replyTo: "abc" } }]);
+    await eventually(async () => (await h.benches.list({ pendingForCoordinator: true })).length === 1);
+    const { accessToken } = await signIn(t.base);
+    const all = json(await callTool(t.base, accessToken, "read_messages", {}));
+    assert.deepEqual(all.benches, [{ name: "Plaza", kind: "view", cursor: 1 }]);
+    assert.deepEqual(
+      all.messages.map((m: any) => [m.text, m.bench, m.name, m.kind, "repo" in m]),
+      [["Two specs are left.", true, "Plaza", "view", false]],
+    );
+
+    const bench = json(await callTool(t.base, accessToken, "read_messages", { bench: "plaza" }));
+    assert.deepEqual(bench.bench, { name: "Plaza", kind: "view" });
+    assert.equal(bench.cursor, 1);
+    assert.deepEqual(bench.messages.map((m: any) => [m.seq, m.id, m.text, m.replyTo, m.bench, m.name, m.kind]), [
+      [1, "p1", "Two specs are left.", "abc", true, "Plaza", "view"],
+    ]);
+    // After the cursor, the read waits for a new reply.
+    const waiting = callTool(t.base, accessToken, "read_messages", { bench: "Plaza", after: 1 });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await h.benches.sync(VIEW, [{ line: 2, event: { kind: "message", id: "p2", text: "Done." } }]);
+    assert.deepEqual(json(await waiting).messages.map((m: any) => m.text), ["Done."]);
+  } finally {
+    await t.close();
+    await h.close();
+  }
+});
+
+test("view-benches R1: upload_attachment with a bench name stores the file in the bench's own prefix, for that bench only", async () => {
+  const h = await harness(env);
+  const t = await h.relay();
+  const VIEW = { repoKey: "view-files" };
+  try {
+    await h.benches.report(scopeOf(VIEW.repoKey, "Plaza", "view", 1));
+    await h.benches.report(deskOf(REPO));
+    const { accessToken } = await signIn(t.base);
+    const base64 = Buffer.from("png").toString("base64");
+    const upload = await callTool(t.base, accessToken, "upload_attachment", { bench: "Plaza", filename: "shot.png", contentType: "image/png", base64 });
+    assert.equal(upload.isError, undefined, upload.content[0].text);
+    const file = json(upload);
+    assert.ok(file.objectKey.startsWith(`${h.deployId}/${VIEW.repoKey}/_desk/`), file.objectKey);
+    // The repo bench cannot use the view bench's file.
+    const toRepo = await callTool(t.base, accessToken, "send_message", { repo: REPO, text: "x", attachments: [file.objectKey] });
+    assert.equal(toRepo.isError, true);
+    const sent = await callTool(t.base, accessToken, "send_message", { bench: "Plaza", text: "The shot.", attachments: [file.objectKey] });
+    assert.equal(sent.isError, undefined, sent.content[0].text);
+    assert.deepEqual((await h.benches.get(VIEW))?.mac.messages[0].attachments?.map((a) => a.filename), ["shot.png"]);
+    const both = await callTool(t.base, accessToken, "upload_attachment", { bench: "Plaza", repo: REPO, filename: "shot.png", contentType: "image/png", base64 });
+    assert.equal(both.isError, true);
+    assert.equal(both.content[0].text, "Give the bench or the repo, not both. A bench takes no slug.");
   } finally {
     await t.close();
     await h.close();
