@@ -250,57 +250,17 @@ test("R1.S1, R6.S1: send_message with a repo and no slug queues the message for 
     await h.startConfig();
     const agent = await connectAgent(t.base, AGENT_SECRET, HELLO());
     await agent.next("welcome");
-    agent.send({ type: "desks", desks: [deskOf(REPO)] });
-    assert.equal((await agent.next("desk-message")).seq, 1);
+    agent.send({ type: "benches", benches: [deskOf(REPO)] });
+    assert.equal((await agent.next("bench-message")).seq, 1);
     // The repo's name works too, when one desk has it.
     const name = REPO.split("/").pop()!;
     const online = json(await callTool(t.base, accessToken, "send_message", { repo: name, text: "And the release?" }));
     assert.equal(online.seq, 2);
     assert.equal(online.note, `The message is queued for the bench of the repo ${REPO}.`);
-    const pushed = await agent.next("desk-message", (f) => f.seq === 2);
-    assert.deepEqual(pushed.desk, { repoKey: repoKeyOf(REPO), repo: REPO });
+    const pushed = await agent.next("bench-message", (f) => f.seq === 2);
+    assert.deepEqual(pushed.bench, { repoKey: repoKeyOf(REPO), repo: REPO });
     assert.equal(pushed.message.text, "And the release?");
     await agent.close();
-  } finally {
-    await t.close();
-    await h.close();
-  }
-});
-
-test("desk-levels R1.S2: send_message pushes a bench-message to an agent that sends benches, and a desk-message to an agent that sends desks", async () => {
-  const h = await harness(env);
-  const t = await h.relay();
-  try {
-    await h.benches.report(deskOf(REPO));
-    const { accessToken } = await signIn(t.base);
-    await h.startConfig();
-    const address = { repoKey: repoKeyOf(REPO), repo: REPO };
-
-    const bench = await connectAgent(t.base, AGENT_SECRET, HELLO());
-    await bench.next("welcome");
-    bench.send({ type: "benches", benches: [deskOf(REPO)] });
-    await eventually(async () => t.relay.hub.benchesConnected);
-    const first = json(await callTool(t.base, accessToken, "send_message", { repo: REPO, text: "To a bench agent." }));
-    assert.deepEqual(first.bench, { repo: REPO });
-    const pushed = await bench.next("bench-message");
-    assert.deepEqual(pushed.bench, address);
-    assert.deepEqual(pushed.message.bench, address);
-    assert.equal(pushed.message.text, "To a bench agent.");
-    bench.send({ type: "bench-delivered", bench: address, seq: pushed.seq });
-    await eventually(async () => (await h.benches.get(address))?.mac.messages.length === 0);
-    await bench.close();
-
-    const desk = await connectAgent(t.base, AGENT_SECRET, HELLO());
-    await desk.next("welcome");
-    desk.send({ type: "desks", desks: [deskOf(REPO)] });
-    await eventually(async () => t.relay.hub.benchesConnected);
-    json(await callTool(t.base, accessToken, "send_message", { repo: REPO, text: "To a desk agent." }));
-    const old = await desk.next("desk-message");
-    assert.deepEqual(old.desk, address);
-    assert.deepEqual(old.message.desk, address);
-    assert.equal(old.message.text, "To a desk agent.");
-    assert.equal(desk.frames.some((f) => f.type === "bench-message"), false);
-    await desk.close();
   } finally {
     await t.close();
     await h.close();
@@ -371,12 +331,12 @@ test("a desks frame that leaves out an archived repo marks its desk archived, an
     const { accessToken } = await signIn(t.base);
     let agent = await connectAgent(t.base, AGENT_SECRET, { type: "hello", version: 3, repos: [REPO, gone], archivedRepos: [] });
     await agent.next("welcome");
-    agent.send({ type: "desks", desks: [deskOf(REPO), deskOf(gone)], archivedRepos: [] });
+    agent.send({ type: "benches", benches: [deskOf(REPO), deskOf(gone)], archivedRepos: [] });
     await eventually(async () => (await h.benches.get({ repoKey: repoKeyOf(gone) }))?.canMessage === true);
 
     // The user archives the repo: the Mac leaves it out of the desks and sends it in archivedRepos.
     // The other repo left Spec Studio: it is gone.
-    agent.send({ type: "desks", desks: [], archivedRepos: [REPO] });
+    agent.send({ type: "benches", benches: [], archivedRepos: [REPO] });
     const archived = await eventually(async () => {
       const state = await h.benches.get({ repoKey: repoKeyOf(REPO) });
       return state?.reason === BENCH_ARCHIVED_TEXT ? state : null;
@@ -408,7 +368,7 @@ test("a desks frame that leaves out an archived repo marks its desk archived, an
     // The user unarchives the repo: its desk takes messages again.
     agent = await connectAgent(t.base, AGENT_SECRET, { type: "hello", version: 3, repos: [REPO], archivedRepos: [] });
     await agent.next("welcome");
-    agent.send({ type: "desks", desks: [deskOf(REPO)], archivedRepos: [] });
+    agent.send({ type: "benches", benches: [deskOf(REPO)], archivedRepos: [] });
     await eventually(async () => (await h.benches.get({ repoKey: repoKeyOf(REPO) }))?.canMessage === true);
     const again = await callTool(t.base, accessToken, "send_message", { repo: REPO, text: "Back again." });
     assert.equal(again.isError, undefined, again.content[0].text);

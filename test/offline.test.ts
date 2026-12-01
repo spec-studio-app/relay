@@ -188,8 +188,6 @@ test("R17.S4: offline list_specs with an area or a collection shows all specs an
     for (const [args, word] of [
       [{ area: "Vendgogh" }, "area"],
       [{ collection: "Backend plugins" }, "collection"],
-      // project is the older name of collection.
-      [{ project: "Backend plugins" }, "collection"],
     ] as const) {
       const r = await callTool(t.base, accessToken, "list_specs", args);
       assert.equal(r.isError, undefined);
@@ -301,8 +299,8 @@ test("R5.S3: offline list_repos also lists each desk with the time of its last s
     const agent = await connectAgent(t.base, AGENT_SECRET, { type: "hello", version: 3, repos: [REPO, OTHER] });
     await agent.next("welcome");
     agent.send({
-      type: "desks",
-      desks: [
+      type: "benches",
+      benches: [
         { repoKey: repoKeyOf(REPO), repo: REPO, open: true, turn: { turn: "idle", needsYou: false }, canMessage: true, reason: null },
         { repoKey: repoKeyOf(OTHER), repo: OTHER, open: false, turn: null, canMessage: false, reason: "Claude AI cannot message this bench. The user can turn it on in Spec Studio, Settings, Remote Relay." },
       ],
@@ -354,8 +352,8 @@ test("R11.S2: offline list_specs leaves out only the specs of the repos that the
     const agent = await connectAgent(t.base, AGENT_SECRET, { type: "hello", version: 3, repos: [REPO] });
     await agent.next("welcome");
     agent.send({
-      type: "desks",
-      desks: [{ repoKey: repoKeyOf(REPO), repo: REPO, open: true, turn: null, canMessage: true, reason: null }],
+      type: "benches",
+      benches: [{ repoKey: repoKeyOf(REPO), repo: REPO, open: true, turn: null, canMessage: true, reason: null }],
       archivedRepos: [OTHER],
     });
     await eventually(() => h.configStore.archivedRepos());
@@ -410,7 +408,7 @@ test("R11.S2: a newer archived list replaces the last one: an unarchived repo's 
     const again = await connectAgent(t.base, AGENT_SECRET, { type: "hello", version: 3, repos: [REPO, OTHER] });
     await again.next("welcome");
     assert.deepEqual((await h.configStore.archivedRepos())?.repos, [OTHER]);
-    again.send({ type: "desks", desks: [], archivedRepos: [] });
+    again.send({ type: "benches", benches: [], archivedRepos: [] });
     await eventually(async () => (await h.configStore.archivedRepos())?.repos.length === 0);
     await again.close();
     assert.deepEqual(await eventually(async () => {

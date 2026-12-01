@@ -66,12 +66,12 @@ async function stuckRelay() {
 test("relay-stuck-desks R5.S2, R6.S1, R6.S3: one desk that did not move does not stop the others; the error and the log name only it, with the reason", { skip }, async () => {
   const { h, t, agent } = await stuckRelay();
   try {
-    agent.send({ type: "desks", desks: [desk(REPO_A), desk(REPO_B, { turn: { turn: "working", needsYou: true } })] });
-    const error = await agent.next("error", (f) => f.frame === "desks");
+    agent.send({ type: "benches", benches: [desk(REPO_A), desk(REPO_B, { turn: { turn: "working", needsYou: true } })] });
+    const error = await agent.next("error", (f) => f.frame === "benches");
     // R6.S1: the desk of repo B saves, and Claude AI reads its new state.
     await eventually(async () => (await h.benches.get({ repoKey: B }))?.turn?.turn === "working");
     // The one error names only repo A, and says why.
-    assert.match(error.text, /^The relay cannot save the desk of 1 repo now\./);
+    assert.match(error.text, /^The relay cannot save the bench of 1 repo now\./);
     assert.match(error.text, new RegExp(`${A}: The relay moves the bench of the repo ${A} to plugin-temporal`));
     assert.doesNotMatch(error.text, new RegExp(B));
     // R5.S2: the log line names the desk and the reason.
@@ -81,8 +81,8 @@ test("relay-stuck-desks R5.S2, R6.S1, R6.S3: one desk that did not move does not
     assert.doesNotMatch(String(line.benches), new RegExp(B));
 
     // R6.S3: a new desk of repo C saves beside the stuck one.
-    agent.send({ type: "desks", desks: [desk(REPO_A), desk(REPO_B), desk(REPO_C)] });
-    await agent.next("error", (f) => f.frame === "desks" && f !== error);
+    agent.send({ type: "benches", benches: [desk(REPO_A), desk(REPO_B), desk(REPO_C)] });
+    await agent.next("error", (f) => f.frame === "benches" && f !== error);
     await eventually(async () => (await h.benches.get({ repoKey: C }))?.open === true);
     assert.equal(await h.benches.get({ repoKey: A }), null, "the stuck desk is not written");
     await agent.close();
