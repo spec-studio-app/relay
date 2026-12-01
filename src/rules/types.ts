@@ -384,10 +384,24 @@ export function initialRelayConfigState(deployId: string, pairCode: { hash: stri
 
 // ---- bench workflow ----
 
-/** A bench: the repo's own session, with no spec. Its address is the repo key. */
+/**
+ * A bench: a session with no spec. The bench of a repo has the repo key as its
+ * address. A view, area or Workspace bench (a scope bench) has its scope key
+ * (`view-<id>`, `area-<id>` or `workspace`) in `repoKey`, and no repo.
+ */
 export interface BenchAddress {
   repoKey: string;
   repo?: string;
+}
+
+/** The kind of a scope bench. */
+export type BenchKind = "view" | "area" | "workspace";
+
+/** What the Mac reports about a scope bench: its name, its kind and the number of repos in its reach. */
+export interface BenchScope {
+  name: string;
+  kind: BenchKind;
+  reach: number;
 }
 
 /** A message of a bench: `bench` in place of `spec`, and no stage. */
@@ -395,10 +409,13 @@ export interface BenchMessage extends InboxMessage {
   bench: BenchAddress;
 }
 
-/** One entry of the agent's benches frame. */
+/** One entry of the agent's benches frame: a repo bench (with repo) or a scope bench (with scope). */
 export interface BenchReport {
   repoKey: string;
-  repo: string;
+  /** The repo path of a repo bench. A scope bench has none. */
+  repo?: string;
+  /** The name, kind and reach of a scope bench. A repo bench has none. */
+  scope?: BenchScope;
   open: boolean;
   turn: Turn | null;
   canMessage: boolean;
@@ -414,6 +431,8 @@ export interface BenchReport {
 export interface BenchState extends Inboxes<BenchMessage> {
   deployId: string;
   bench: BenchAddress;
+  /** The name, kind and reach of a scope bench, from the Mac's last report. A repo bench has none. */
+  scope?: BenchScope;
   open: boolean;
   turn: Turn | null;
   canMessage: boolean;
@@ -429,6 +448,8 @@ export interface BenchState extends Inboxes<BenchMessage> {
 /** Memo of a bench workflow: what lists show without a query. */
 export interface BenchMemo {
   repo: string | null;
+  /** The name, kind and reach of a scope bench. Not set for a repo bench. */
+  scope?: BenchScope;
   open: boolean;
   turn: Turn | null;
   canMessage: boolean;
@@ -443,6 +464,12 @@ export interface BenchMemo {
  * user removed or moved the repo). The same text as the agent's.
  */
 export const BENCH_GONE_TEXT = "The repo is not in Spec Studio on this Mac.";
+
+/**
+ * The reason of a view, area or Workspace bench that is not in the Mac's last
+ * benches frame (the user deleted the view or the area, or the app is older).
+ */
+export const SCOPE_BENCH_GONE_TEXT = "The bench is not in Spec Studio on this Mac.";
 
 /**
  * The reason of a bench whose repo is not in the Mac's last benches frame because
