@@ -53,7 +53,7 @@
 //   agent -> relay: upload-url with "bench" in place of "spec".
 // The old desk-* frames of an older agent ("desks", "desk-message",
 // "desk-delivered", "desk-sync", "desk-synced", and upload-url with "desk") are
-// removed. The relay ignores them.
+// removed. The relay answers each with an error frame (upload-url: ok false).
 // The shared store (the app's specs/plugins-are-the-backend, contract 4; the
 // wire version stays 3). When the relay's plugin gave a storeId in its
 // handshake, the welcome has "store": {"plugin":"<name>","storeId":"<id>"}.

@@ -73,7 +73,7 @@ test("desk-levels R1.S2: the welcome has benches, and an agent that sends benche
   }
 });
 
-test("async-stores R9: the old desk frames get no answer and no bench message", async () => {
+test("async-stores R9: the old desk frames get an error and no bench message", async () => {
   const h = await harness(env);
   const t = await h.relay();
   try {
@@ -87,6 +87,7 @@ test("async-stores R9: the old desk frames get no answer and no bench message", 
     agent.send({ type: "desk-delivered", desk: BENCH, seq: 1 });
     await sleep(300);
     assert.equal(agent.frames.some((f) => /^(desk|bench)/.test(String(f.type))), false);
+    assert.equal(agent.frames.filter((f) => f.type === "error").length, 3, "each old frame gets an error");
     assert.equal(t.relay.hub.benchesConnected, false);
     assert.equal((await h.benches.get(BENCH))?.mac.messages.length, 1, "the message still waits");
     await agent.close();

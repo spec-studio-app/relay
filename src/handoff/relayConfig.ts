@@ -31,7 +31,7 @@ export const rotateRefreshUpdate = defineUpdate<StoredToken | null, [{ oldHash: 
 );
 export const revokeUpdate = defineUpdate<void, [{ hash: string; clientId: string }, Bound]>("revoke");
 export const setReposUpdate = defineUpdate<void, [{ repos: string[]; at: string }, Bound]>("setRepos");
-/** The archived repos from the agent (desks frame or hello with `archivedRepos`). */
+/** The archived repos from the agent (benches frame or hello with `archivedRepos`). */
 export const setArchivedReposUpdate = defineUpdate<void, [{ repos: string[]; at: string }, Bound]>("setArchivedRepos");
 
 export const verifyAgentQuery = defineQuery<boolean, [string]>("verifyAgent");
