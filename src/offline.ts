@@ -6,7 +6,7 @@ import type { BenchStore, RelayConfigStore, SpecStore } from "./store/types.js";
 import { repoKeyOf } from "./store/address.js";
 import { StoreUnavailableError } from "./store/errors.js";
 import { ARCHIVED_REPO_TEXT } from "./messages.js";
-import { BENCH_GONE_TEXT, EVENT_LIMIT, effectiveTurn, mirrorFields, pauseOf, type Turn } from "./rules/types.js";
+import { BENCH_GONE_TEXT, EVENT_LIMIT, effectiveTurn, mirrorFields, pauseOf, referencesOf, type Turn } from "./rules/types.js";
 
 export interface ToolText {
   ok: boolean;
@@ -40,6 +40,14 @@ function pausedSummary(state: Record<string, unknown> | null): string {
   const paused = pauseOf(state);
   if (!paused) return "";
   return ` The spec is paused${paused.note ? `: ${paused.note}` : ""}.${paused.at ? ` Paused at ${paused.at}.` : ""}`;
+}
+
+/** The references of a spec as read_spec shows them, one line each, or nothing when it has none. */
+function referencesPart(state: Record<string, unknown> | null): string[] {
+  const references = referencesOf(state);
+  if (references.length === 0) return [];
+  const lines = references.map((r) => `- ${r.title ?? r.link}${r.status ? ` (${r.status})` : ""}: ${r.link}`);
+  return [`## References\n\n${lines.join("\n")}`];
 }
 
 export class OfflineTools implements OfflineReader {
@@ -146,6 +154,7 @@ export class OfflineTools implements OfflineReader {
         unreadMessages: s.memo!.unreadForCoordinator,
         ...(s.memo!.dropped ? { dropped: true } : {}),
         ...(s.memo!.paused ? { paused: s.memo!.paused } : {}),
+        ...(s.memo!.references ? { references: s.memo!.references } : {}),
         ...(isArchived(s.repoKey) ? { archived: true } : {}),
       }));
     const times = specs.map((s) => s.syncedAt).filter((t): t is string => !!t).sort();
@@ -185,6 +194,7 @@ export class OfflineTools implements OfflineReader {
         pausedSummary(state.state) +
         (archived ? ` ${ARCHIVED_REPO_TEXT}` : "") +
         (state.dropped ? " The spec no longer exists on the Mac." : ""),
+      ...referencesPart(state.state),
       `## Messages\n\n${waiting === 1 ? "1 message waits" : `${waiting} messages wait`} for the Mac.`,
       `## The last ${EVENT_LIMIT} activity events\n\n` +
         "```jsonl\n" +

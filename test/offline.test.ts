@@ -707,3 +707,41 @@ test("offline list_specs, read_spec and read_messages give no spec of an archive
     await h.close();
   }
 });
+
+test("references R4.S4: offline list_specs and read_spec show the mirrored references; set_reference fails at once", async () => {
+  const h = await harness(env);
+  const t = await h.relay();
+  try {
+    const references = [
+      { id: "1", title: "DEX ingest artifact", link: "https://claude.ai/artifact/KPMzkM9TWkVuZLNMqofLdY", status: "source", addedAt: "a" },
+      { id: "2", link: "https://github.com/vendgogh/platform/pull/318", addedAt: "b" },
+    ];
+    await h.mirror.sync(specAddress(REPO, "dex"), { line: 1, event: { kind: "note" }, state: show("dex", { references }), turn: null });
+    await h.mirror.sync(specAddress(REPO, "plain"), { line: 1, event: { kind: "note" }, state: show("plain"), turn: null });
+    const { accessToken } = await signIn(t.base);
+
+    await eventually(async () => {
+      const list = await callTool(t.base, accessToken, "list_specs", { repo: REPO });
+      const specs = JSON.parse(list.content[0].text.split("\n").slice(1).join("\n")).specs;
+      const dex = specs.find((s: any) => s.slug === "dex");
+      assert.deepEqual(dex.references, [
+        { title: "DEX ingest artifact", link: "https://claude.ai/artifact/KPMzkM9TWkVuZLNMqofLdY", status: "source" },
+        { title: null, link: "https://github.com/vendgogh/platform/pull/318", status: null },
+      ]);
+      assert.equal(specs.find((s: any) => s.slug === "plain").references, undefined);
+      return true;
+    });
+
+    const read = await callTool(t.base, accessToken, "read_spec", { repo: REPO, slug: "dex" });
+    assert.match(read.content[0].text, /## References\n\n- DEX ingest artifact \(source\): https:\/\/claude\.ai\/artifact\/KPMzkM9TWkVuZLNMqofLdY\n- https:\/\/github\.com\/vendgogh\/platform\/pull\/318: https:\/\/github\.com/);
+    const plain = await callTool(t.base, accessToken, "read_spec", { repo: REPO, slug: "plain" });
+    assert.ok(!/## References/.test(plain.content[0].text));
+
+    const set = await callTool(t.base, accessToken, "set_reference", { repo: REPO, slug: "dex", reference: "2", status: "merged" });
+    assert.equal(set.isError, true);
+    assert.match(set.content[0].text, /^The Mac is offline\./);
+  } finally {
+    await t.close();
+    await h.close();
+  }
+});

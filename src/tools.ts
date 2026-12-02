@@ -21,6 +21,14 @@ const repo = z
 
 const slug = z.string().min(1).describe("The slug of the spec. Use a slug that list_specs gives.");
 
+/** One reference of make_spec: an outside source of the new spec. */
+const reference = z.object({
+  link: z.string().url().describe("The link of the source. It must start with http:// or https://."),
+  title: z.string().max(200).optional().describe("A short title, for example VEN-412."),
+  description: z.string().max(2000).optional().describe("Why the source matters to the spec."),
+  status: z.string().max(100).optional().describe("The status of the source, as free text, for example source or in progress."),
+});
+
 /** The slug of the tools that also go to a bench: no slug means the bench of the repo. */
 const specOrBench = z
   .string()
@@ -65,7 +73,8 @@ export const TOOLS: ToolDefinition[] = [
       "Each spec also shows the area of its repo and its collections (a spec can be in many). " +
       "When the Mac is offline, the list comes from the relay. Each spec then shows the time of its last sync. " +
       "The relay has no areas and no collections, so an offline list shows all specs and says that the filter needs the Mac online. " +
-      "A list shows no spec of an archived repo, unless you set archived to true. A paused spec shows its pause.",
+      "A list shows no spec of an archived repo, unless you set archived to true. A paused spec shows its pause. " +
+      "A spec with references shows them: the outside sources of the spec, each with its title, link and status.",
     inputSchema: {
       repo: repo.optional().describe("Show only the specs of this repo. Give the path of the repo on the Mac."),
       all: z.boolean().optional().describe("Also show the specs that are merged or closed."),
@@ -98,6 +107,7 @@ export const TOOLS: ToolDefinition[] = [
       "Read one spec. The result shows the state of the spec: its stage, status, note, mode and PRs. " +
       "It also shows the turn of the spec and whether the spec needs the user. " +
       "It also shows spec.md, plan.md when it exists, and the last 20 events of the activity. " +
+      "It also shows the references of the spec: the outside sources, each with its title, status and link. " +
       "When the Mac is offline, the result comes from the relay and shows the time of the last sync. " +
       "Then spec.md and plan.md are not available. " +
       "When the user paused the spec, the result says that the spec is paused, with the reason and the time. " +
@@ -110,6 +120,7 @@ export const TOOLS: ToolDefinition[] = [
     description:
       "Make a new spec in a repo with a title and a brief. The brief goes into spec.md. " +
       "Give collections to put the new spec into those collections. " +
+      "Give references to record the sources of the spec, for example the artifact or the Slack thread that it comes from. " +
       "The mode is autopilot or guided. Remote Control is on when you do not give a value. " +
       "Set start to true to start the session of the spec at once. " +
       "The result gives the repo, the slug and the folder of the new spec. " +
@@ -131,6 +142,11 @@ export const TOOLS: ToolDefinition[] = [
         .array(z.string().min(1))
         .optional()
         .describe("The names of collections. The new spec goes into each. Use names that list_collections gives."),
+      references: z
+        .array(reference)
+        .max(20)
+        .optional()
+        .describe("The outside sources of the spec. An older Spec Studio ignores them."),
     },
   },
   {
@@ -142,11 +158,41 @@ export const TOOLS: ToolDefinition[] = [
       "This tool fails at once when the Mac is offline.",
     inputSchema: { repo, slug },
   },
+  {
+    name: "set_reference",
+    title: "Set a reference of a spec",
+    description:
+      "Add, change or remove one reference of a spec. A reference is an outside source of the spec: a ticket, a thread, an artifact, a doc or a PR. " +
+      "Spec Studio shows the references and opens their links. It never reads the source. " +
+      "Give no reference to add one: then give its link, and a title, a description and a status if you have them. " +
+      "Give the reference (its title or its link) and the fields to change it. An empty text clears a field. " +
+      "Give the reference and remove true to remove it. " +
+      "The status is free text, for example in progress or done. A merged spec keeps its references, and they can still change. " +
+      "This tool fails at once when the Mac is offline.",
+    inputSchema: {
+      repo,
+      slug,
+      reference: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("The reference to change or remove: its title or its link. Give none to add a reference."),
+      link: z.string().url().optional().describe("The link of the reference. It must start with http:// or https://."),
+      title: z.string().max(200).optional().describe("The title of the reference."),
+      description: z.string().max(2000).optional().describe("The description of the reference: why it matters to the spec."),
+      status: z.string().max(100).optional().describe("The status of the reference, as free text."),
+      remove: z.boolean().optional().describe("Remove the reference. Give the reference too."),
+    },
+  },
 ];
 
 /** The start of the answer of an older agent that does not know list_collections. */
 export const UNKNOWN_LIST_COLLECTIONS_PREFIX = 'The tool "list_collections" does not exist';
 export const UPDATE_FOR_COLLECTIONS_TEXT = "Update Spec Studio on the Mac to list collections.";
+
+/** The start of the answer of an older agent that does not know set_reference. */
+export const UNKNOWN_SET_REFERENCE_PREFIX = 'The tool "set_reference" does not exist';
+export const UPDATE_FOR_REFERENCES_TEXT = "Update Spec Studio on the Mac to set references.";
 
 export const TOOL_NAMES = TOOLS.map((tool) => tool.name);
 

@@ -14,6 +14,7 @@ import {
   STATUS_KINDS,
   effectiveTurn,
   pauseOf,
+  referencesOf,
   isStale,
   lastMessageAt,
   mirrorFields,
@@ -300,6 +301,7 @@ export function isDone(s: SpecWorkflowState): boolean {
 export function specMemo(s: SpecWorkflowState): SpecMemo {
   const fields = mirrorFields(s.state);
   const paused = pauseOf(s.state);
+  const references = referencesOf(s.state);
   return {
     repo: s.spec.repo ?? null,
     title: fields.title,
@@ -314,6 +316,7 @@ export function specMemo(s: SpecWorkflowState): SpecMemo {
     unreadForCoordinator: unreadForCoordinator(s),
     ...(s.dropped ? { dropped: true } : {}),
     ...(paused ? { paused } : {}),
+    ...(references.length > 0 ? { references } : {}),
   };
 }
 

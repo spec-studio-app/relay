@@ -180,7 +180,7 @@ test("R1-R4 happy path: a real OAuth flow, then a tool call routed to the agent"
     const list = await mcpRequest(t.base, accessToken, "tools/list");
     assert.deepEqual(
       list.message?.result.tools.map((tool: { name: string }) => tool.name),
-      ["list_repos", "list_specs", "list_collections", "read_spec", "make_spec", "start_spec"],
+      ["list_repos", "list_specs", "list_collections", "read_spec", "make_spec", "start_spec", "set_reference"],
     );
 
     const args = { repo: "/Users/me/code/app", title: "Dark mode", brief: "Add a dark mode.", start: true };
@@ -244,6 +244,29 @@ test("collections R11.S5: list_collections against an older agent gives the upda
     const fresh = await callTool(t.base, accessToken, "list_collections", {});
     assert.equal(fresh.isError, undefined);
     assert.equal(fresh.content[0].text, "Backend plugins: 2 of 7");
+    await agent.close();
+  } finally {
+    await t.close();
+  }
+});
+
+test("references R4.S5: set_reference against an older agent gives the update text; make_spec passes the references", async () => {
+  const t = await startRelay();
+  try {
+    const agent = await connectAgent(t.base);
+    agent.answer = () => ({ ok: false, text: 'The tool "set_reference" does not exist. The tools are: list_repos.' });
+    const { accessToken } = await signIn(t.base);
+    const old = await callTool(t.base, accessToken, "set_reference", { repo: "/r", slug: "s", reference: "VEN-412", status: "done" });
+    assert.equal(old.isError, true);
+    assert.equal(old.content[0].text, "Update Spec Studio on the Mac to set references.");
+    agent.answer = () => ({ ok: true, text: "Reference VEN-412: in progress → done" });
+    const fresh = await callTool(t.base, accessToken, "set_reference", { repo: "/r", slug: "s", reference: "VEN-412", status: "done" });
+    assert.equal(fresh.isError, undefined);
+    assert.deepEqual(agent.received.at(-1)?.arguments, { repo: "/r", slug: "s", reference: "VEN-412", status: "done" });
+    agent.answer = () => ({ ok: true, text: "Made the spec t: T" });
+    const refs = [{ title: "DEX ingest artifact", link: "https://claude.ai/artifact/KPMzkM9TWkVuZLNMqofLdY", status: "source" }];
+    await callTool(t.base, accessToken, "make_spec", { repo: "/r", title: "T", brief: "B", references: refs });
+    assert.deepEqual(agent.received.at(-1)?.arguments, { repo: "/r", title: "T", brief: "B", references: refs });
     await agent.close();
   } finally {
     await t.close();

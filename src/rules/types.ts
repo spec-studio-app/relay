@@ -311,6 +311,28 @@ export interface SpecMemo {
   dropped?: boolean;
   /** The pause of a spec that is not merged: its time and note (missing when the spec is not paused). */
   paused?: PauseInfo;
+  /** The outside sources of the spec (missing when it has none, and in older memos). */
+  references?: ReferenceInfo[];
+}
+
+/** One outside source of a spec, as the Mac mirrors it: a ticket, a thread, an artifact. */
+export interface ReferenceInfo {
+  title: string | null;
+  link: string;
+  status: string | null;
+}
+
+/** The references of a state, in order: each one with a link. Empty when it has none. */
+export function referencesOf(state: Record<string, unknown> | null): ReferenceInfo[] {
+  const list = state?.references;
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((r): r is Record<string, unknown> => !!r && typeof r === "object" && typeof (r as { link?: unknown }).link === "string")
+    .map((r) => ({
+      title: typeof r.title === "string" && r.title.trim() ? r.title.trim() : null,
+      link: r.link as string,
+      status: typeof r.status === "string" && r.status.trim() ? r.status.trim() : null,
+    }));
 }
 
 /** The pause of a spec, from the `paused` field of its state. */

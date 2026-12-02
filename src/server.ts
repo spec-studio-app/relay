@@ -13,7 +13,14 @@ import { randomBytes } from "node:crypto";
 import { pairCodeHash } from "./pairing.js";
 import { RELAY_VERSION, WIRE_VERSION } from "./version.js";
 import type { PayloadKey } from "./config.js";
-import { LOCAL_TOOLS, TOOLS, UNKNOWN_LIST_COLLECTIONS_PREFIX, UPDATE_FOR_COLLECTIONS_TEXT } from "./tools.js";
+import {
+  LOCAL_TOOLS,
+  TOOLS,
+  UNKNOWN_LIST_COLLECTIONS_PREFIX,
+  UNKNOWN_SET_REFERENCE_PREFIX,
+  UPDATE_FOR_COLLECTIONS_TEXT,
+  UPDATE_FOR_REFERENCES_TEXT,
+} from "./tools.js";
 import { consoleLogger, type Logger } from "./log.js";
 import type { AgentBackend } from "./backend.js";
 import { OFFLINE_READ_TOOLS, type OfflineReader, type ToolText } from "./offline.js";
@@ -366,6 +373,10 @@ function buildMcpServer(hub: AgentHub, log: Logger, offline?: OfflineReader, loc
         // An older Spec Studio has no list_collections: say what to do.
         if (tool.name === "list_collections" && result.text.startsWith(UNKNOWN_LIST_COLLECTIONS_PREFIX)) {
           result = { ...result, text: UPDATE_FOR_COLLECTIONS_TEXT };
+        }
+        // An older Spec Studio has no set_reference: say what to do.
+        if (tool.name === "set_reference" && result.text.startsWith(UNKNOWN_SET_REFERENCE_PREFIX)) {
+          result = { ...result, text: UPDATE_FOR_REFERENCES_TEXT };
         }
         log({ event: "tool_call", tool: tool.name, ok: result.ok, offline: fromMirror || undefined, ms: Date.now() - start });
         const notice = await mismatchNotice(hub, offline);
