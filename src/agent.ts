@@ -51,6 +51,14 @@
 //   agent -> relay: {"type":"bench-sync","bench":{...},"lines":[{"line":<n>,"event":{...}}]}
 //   relay -> agent: {"type":"bench-synced","bench":{...},"line":<n>,"error"?}
 //   agent -> relay: upload-url with "bench" in place of "spec".
+// Scope benches (the app's specs/view-benches; the wire version stays 3): a
+// view, area or Workspace bench is a bench with no repo. The welcome also says
+// "scopeBenches": true when the relay has a bench store; an agent sends scope
+// entries only to such a relay. A scope entry has the scope key in "repoKey"
+// ("view-<id>", "area-<id>" or "workspace"), no "repo", and
+//   {"repoKey","name","kind":"view"|"area"|"workspace","reach":<n>,"open","turn","canMessage","reason"}
+// The other bench frames (message, delivered, sync, upload-url) carry
+// {"repoKey":"<scope key>"} with no "repo".
 // The old desk-* frames of an older agent ("desks", "desk-message",
 // "desk-delivered", "desk-sync", "desk-synced", and upload-url with "desk") are
 // removed. The relay answers each with an error frame (upload-url: ok false).
@@ -92,8 +100,8 @@ import type { Logger } from "./log.js";
 import type { AgentBackend } from "./backend.js";
 import { INCOMPATIBLE_CLOSE_CODE, MIN_APP_VERSION_FOR_WIRE, RELAY_VERSION, SUPPORTED_WIRES, WIRE_VERSION } from "./version.js";
 import type { BenchAddress, BenchMessage, BenchReport, Message, SpecAddress } from "./rules/types.js";
-import { BENCH_ARCHIVED_TEXT, BENCH_GONE_TEXT } from "./rules/types.js";
-import { repoKeyOf } from "./store/address.js";
+import { BENCH_ARCHIVED_TEXT, BENCH_GONE_TEXT, SCOPE_BENCH_GONE_TEXT } from "./rules/types.js";
+import { repoKeyOf, scopeKindOf } from "./store/address.js";
 import { StoreUnavailableError } from "./store/errors.js";
 
 /** The text of a failed store call for a frame: the store's own text when it is down or moves. */
@@ -584,7 +592,7 @@ export class AgentHub {
       version,
       relayVersion: this.options.relayVersion ?? RELAY_VERSION,
       wires: [...SUPPORTED_WIRES],
-      ...(backend.benches ? { benches: true } : {}),
+      ...(backend.benches ? { benches: true, scopeBenches: true } : {}),
       ...(this.storeOf(backend) ? { store: this.storeOf(backend) } : {}),
     });
     const repos = Array.isArray(m.repos) ? m.repos.filter((r): r is string => typeof r === "string") : [];
@@ -752,6 +760,7 @@ export class AgentHub {
    * when its repo is in the newest archivedRepos list, else gone.
    */
   private leftOutReason(repoKey: string): string {
+    if (scopeKindOf(repoKey)) return SCOPE_BENCH_GONE_TEXT;
     return this.lastArchivedKeys.has(repoKey) ? BENCH_ARCHIVED_TEXT : BENCH_GONE_TEXT;
   }
 
@@ -782,7 +791,7 @@ export class AgentHub {
               await benches.report([
                 listed
                   ? report
-                  : { repoKey: report.repoKey, repo: report.repo, open: false, turn: null, canMessage: false, reason: this.leftOutReason(report.repoKey) },
+                  : { ...report, open: false, turn: null, canMessage: false, reason: this.leftOutReason(report.repoKey) },
               ]);
               resolve(null);
             } catch (error) {
@@ -1225,16 +1234,31 @@ export function parseSpec(value: unknown): SpecAddress | null {
   return { repoKey, slug, ...(typeof repo === "string" && repo ? { repo } : {}) };
 }
 
-/** A bench address from a frame: a 12-hex repoKey, and the repo path when it is given. */
+/**
+ * A bench address from a frame: a 12-hex repoKey, and the repo path when it is
+ * given; or the scope key of a view, area or Workspace bench, which has no repo.
+ */
 export function parseBench(value: unknown): BenchAddress | null {
   if (!isObject(value)) return null;
   const { repoKey, repo } = value;
-  if (typeof repoKey !== "string" || !/^[0-9a-f]{12}$/.test(repoKey)) return null;
+  if (typeof repoKey !== "string") return null;
+  if (scopeKindOf(repoKey)) return { repoKey };
+  if (!/^[0-9a-f]{12}$/.test(repoKey)) return null;
   return { repoKey, ...(typeof repo === "string" && repo ? { repo } : {}) };
 }
 
+/** The longest name of a scope bench. */
+export const MAX_BENCH_NAME = 200;
+
 /** The most benches that one benches frame may carry. */
 export const MAX_BENCHES = 500;
+
+/** The first `max` UTF-16 units of a name, without half of a surrogate pair at the end. */
+function cutName(name: string, max: number): string {
+  if (name.length <= max) return name;
+  const code = name.charCodeAt(max - 1);
+  return name.slice(0, code >= 0xd800 && code <= 0xdbff ? max - 1 : max);
+}
 
 /** The entries of a benches frame. Null when an entry breaks a rule. */
 export function parseBenchReports(value: unknown): BenchReport[] | null {
@@ -1243,9 +1267,21 @@ export function parseBenchReports(value: unknown): BenchReport[] | null {
   for (const item of value) {
     if (!isObject(item)) return null;
     const bench = parseBench(item);
-    if (!bench || !bench.repo || typeof item.open !== "boolean" || typeof item.canMessage !== "boolean") return null;
+    if (!bench || typeof item.open !== "boolean" || typeof item.canMessage !== "boolean") return null;
     if (item.turn !== null && item.turn !== undefined && !isObject(item.turn)) return null;
     const reason = typeof item.reason === "string" && item.reason ? item.reason.slice(0, 500) : null;
+    const kind = scopeKindOf(bench.repoKey);
+    if (kind) {
+      // A scope bench: a name, the kind of its key, and the number of repos in its reach.
+      // A name over the limit is cut, not refused: one long view name must not stop every bench.
+      const { reach } = item;
+      if (typeof item.name !== "string" || item.name.length === 0) return null;
+      const name = cutName(item.name, MAX_BENCH_NAME);
+      if (item.kind !== kind || typeof reach !== "number" || !Number.isInteger(reach) || reach < 0) return null;
+      out.push({ repoKey: bench.repoKey, scope: { name, kind, reach }, open: item.open, turn: parseTurn(item.turn), canMessage: item.canMessage, reason });
+      continue;
+    }
+    if (!bench.repo) return null;
     out.push({ repoKey: bench.repoKey, repo: bench.repo, open: item.open, turn: parseTurn(item.turn), canMessage: item.canMessage, reason });
   }
   return out;
@@ -1264,7 +1300,10 @@ export function parseArchivedRepos(value: unknown): string[] | null {
   return [...new Set(value as string[])];
 }
 
-/** The chain key of a bench: no spec key can be this (a spec key has a slash). */
+/**
+ * The chain key of a bench: no spec key can be this (a spec key has a slash),
+ * and no bench key can make ARCHIVED_CHAIN_KEY (each bench key has the prefix).
+ */
 function benchChainKey(bench: { repoKey: string }): string {
   return `bench:${bench.repoKey}`;
 }

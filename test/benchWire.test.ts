@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { eventually, harness, startTestServer } from "./storeHarness.js";
 import { AGENT_SECRET, connectAgent, sleep } from "./helpers.js";
 import { repoKeyOf } from "../src/store/address.js";
-import { BENCH_GONE_TEXT } from "../src/rules/types.js";
+import { BENCH_GONE_TEXT, SCOPE_BENCH_GONE_TEXT } from "../src/rules/types.js";
 
 let env: { teardown(): Promise<void> };
 before(async () => {
@@ -142,6 +142,60 @@ test("desk-levels R1.S2: upload-url takes bench and gives an object key in the b
     const a = await agent.next("upload-url", (f) => f.id === "u1");
     assert.equal(a.ok, true);
     assert.ok(a.objectKey.startsWith(`${h.deployId}/${BENCH.repoKey}/_desk/`), a.objectKey);
+    await agent.close();
+  } finally {
+    await t.close();
+    await h.close();
+  }
+});
+
+test("view-benches R1: a scope bench in the benches frame saves, takes bench messages, syncs and uploads with its scope key", async () => {
+  const h = await harness(env);
+  const t = await h.relay();
+  try {
+    await h.startConfig();
+    const VIEW = { repoKey: "view-3f2a9c1e" };
+    const view = { ...VIEW, name: "Plaza", kind: "view", reach: 1, open: false, turn: null, canMessage: true, reason: null };
+    const agent = await connectAgent(t.base, AGENT_SECRET, HELLO);
+    assert.equal((await agent.next("welcome")).scopeBenches, true);
+    agent.send({ type: "benches", benches: [entry(), view] });
+    const saved = await eventually(async () => {
+      const s = await h.benches.get(VIEW);
+      return s?.scope ? s : null;
+    });
+    assert.deepEqual(saved.scope, { name: "Plaza", kind: "view", reach: 1 });
+    assert.deepEqual(saved.bench, VIEW);
+    assert.equal(saved.canMessage, true);
+    // The repo bench saved as before, with no scope.
+    assert.equal((await h.benches.get(BENCH))?.scope, undefined);
+
+    // A message for the scope bench goes out as a bench-message with the scope key and no repo.
+    const sent = await h.benches.send(VIEW, { text: "Which specs are left in Plaza?" });
+    assert.equal(t.relay.hub.pushBenchMessage(VIEW, sent.message), true);
+    const pushed = await agent.next("bench-message", (f) => f.bench?.repoKey === VIEW.repoKey);
+    assert.deepEqual(pushed.bench, VIEW);
+    assert.deepEqual(pushed.message.bench, VIEW);
+    agent.send({ type: "bench-delivered", bench: VIEW, seq: pushed.seq });
+    await eventually(async () => (await h.benches.get(VIEW))?.mac.messages.length === 0);
+
+    // The scope bench's replies, and a file for it.
+    agent.send({ type: "bench-sync", bench: VIEW, lines: [{ line: 1, event: { kind: "message", id: "p1", text: "Two specs." } }] });
+    assert.deepEqual(await agent.next("bench-synced"), { type: "bench-synced", bench: VIEW, line: 1 });
+    assert.deepEqual((await h.benches.get(VIEW))?.coordinator.messages.map((m) => m.text), ["Two specs."]);
+    agent.send({ type: "upload-url", id: "v1", bench: VIEW, filename: "a.png", contentType: "image/png", size: 3, sha256: "ab" });
+    const upload = await agent.next("upload-url", (f) => f.id === "v1");
+    assert.equal(upload.ok, true, upload.text);
+    assert.ok(upload.objectKey.startsWith(`${h.deployId}/${VIEW.repoKey}/_desk/`), upload.objectKey);
+
+    // A frame that leaves the view out (the user deleted the view): the bench is gone, with its own text.
+    agent.send({ type: "benches", benches: [entry()] });
+    const gone = await eventually(async () => {
+      const s = await h.benches.get(VIEW);
+      return s?.reason === SCOPE_BENCH_GONE_TEXT ? s : null;
+    });
+    assert.equal(gone.canMessage, false);
+    assert.deepEqual(gone.scope, { name: "Plaza", kind: "view", reach: 1 });
+    assert.equal((await h.benches.get(BENCH))?.canMessage, true);
     await agent.close();
   } finally {
     await t.close();

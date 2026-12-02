@@ -28,6 +28,17 @@ const specOrBench = z
   .optional()
   .describe("The slug of the spec. Use a slug that list_specs gives. Give no slug for the bench of the repo.");
 
+/** The bench argument: a view, area or Workspace bench by its name, in place of the repo. */
+const bench = z
+  .string()
+  .min(1)
+  .max(250)
+  .optional()
+  .describe(
+    "The name of a view, area or Workspace bench, as list_benches gives it. Give it in place of the repo, with no slug. " +
+      'When two benches have the name, give the kind first, for example "view vendgogh".',
+  );
+
 export const TOOLS: ToolDefinition[] = [
   {
     name: "list_repos",
@@ -148,19 +159,22 @@ export const LOCAL_TOOLS: ToolDefinition[] = [
     name: "send_message",
     title: "Send a message to a spec or a bench",
     description:
-      "Send a message to the session of a spec, or to the bench of a repo. " +
+      "Send a message to the session of a spec, or to a bench. " +
       "Give the repo and the slug for a spec. Give only the repo for the bench of the repo. " +
-      "A bench is the session of a repo with no spec. " +
+      "A bench is a session with no spec. " +
+      "Give the bench name for a view, area or Workspace bench. list_benches gives the names. " +
+      "A view, area or Workspace bench needs no switch in Settings. " +
       "The relay keeps the message until the Mac takes it. " +
       "Spec Studio then types the message into the terminal at a safe point. " +
-      "The user must let Claude AI message a bench in Spec Studio, Settings, Remote Relay. " +
+      "The user must let Claude AI message the bench of a repo in Spec Studio, Settings, Remote Relay. " +
       "The result gives the sequence number of the message at once, also when the Mac is offline. " +
       "A message does not answer a question or a permission prompt of the session. " +
       "A paused spec keeps the message in its inbox until the user resumes the spec. The result then says that the spec is paused. " +
       "When the user archived the repo of the spec, the message still goes into the inbox, and the result says that the repo is archived.",
     inputSchema: {
-      repo,
+      repo: repo.optional().describe("The path of the repo on the Mac. Use a path that list_repos gives. Give no repo with a bench."),
       slug: specOrBench,
+      bench,
       text: z.string().min(1).max(20_000).describe("The text of the message, in Markdown."),
       replyTo: z.string().min(1).optional().describe("The ID of the message that this message answers."),
       attachments: z
@@ -177,9 +191,11 @@ export const LOCAL_TOOLS: ToolDefinition[] = [
       "Read the messages that the sessions of specs and the benches of repos sent with studio message. " +
       "With a repo and a slug, the result gives the messages of that spec after the cursor, with the stage of the spec. " +
       "With only a repo, the result gives the messages of the bench of that repo after the cursor. " +
+      "With a bench name, the result gives the messages of that view, area or Workspace bench after the cursor. " +
       "Keep the cursor of the result and give it as after in the next call. " +
-      "With no repo and no slug, the result gives the unread messages of all specs and all benches. " +
-      "A message from a bench shows its repo and bench true. " +
+      "With no repo, no slug and no bench, the result gives the unread messages of all specs and all benches. " +
+      "A message from the bench of a repo shows its repo and bench true. " +
+      "A message from a view, area or Workspace bench shows bench true, its name and its kind. " +
       "A message from the user is the user's answer in the terminal of the spec, which Spec Studio copied. " +
       "For a spec, the result also gives its latest status change (stage, status, note and time) and its turn. " +
       "When the spec changed after the last message, the result says so in stale: then use read_spec. " +
@@ -189,12 +205,13 @@ export const LOCAL_TOOLS: ToolDefinition[] = [
         .optional()
         .describe("The path of the repo on the Mac. Give it with the slug for a spec, or alone for the bench of the repo."),
       slug: specOrBench,
+      bench,
       after: z
         .number()
         .int()
         .min(0)
         .optional()
-        .describe("The cursor: the sequence number of the last message that you read. Use it with a repo."),
+        .describe("The cursor: the sequence number of the last message that you read. Use it with a repo or a bench."),
     },
   },
   {
@@ -202,16 +219,30 @@ export const LOCAL_TOOLS: ToolDefinition[] = [
     title: "Upload an attachment",
     description:
       "Upload a file for a message to a spec or to a bench. Give the contents as base64. " +
-      "Give the repo and the slug for a spec, or only the repo for a bench. " +
+      "Give the repo and the slug for a spec, or only the repo for the bench of the repo. " +
+      "Give the bench name for a view, area or Workspace bench. " +
       "The result gives the object key of the file. Give the object key in the attachments of send_message. " +
       "The relay refuses a file above its size limit, and the result gives the limit. " +
       "Attachments of a message for Claude AI show a link that works for 15 minutes.",
     inputSchema: {
-      repo,
+      repo: repo.optional().describe("The path of the repo on the Mac. Use a path that list_repos gives. Give no repo with a bench."),
       slug: specOrBench,
+      bench,
       filename: z.string().min(1).max(200).describe("The name of the file, for example screenshot.png."),
       contentType: z.string().min(1).max(200).describe("The media type of the file, for example image/png."),
       base64: z.string().min(1).describe("The contents of the file, in base64."),
     },
+  },
+  {
+    name: "list_benches",
+    title: "List the view, area and Workspace benches",
+    description:
+      "List the view, area and Workspace benches that the Mac reported. A bench is a session with no spec. " +
+      "Each bench shows its name, its kind (view, area or workspace) and the number of repos in its reach. " +
+      "Each bench also shows whether it is open, its turn, and whether Claude AI can message it. " +
+      "Give the name as the bench argument of send_message, read_messages and upload_attachment. " +
+      "The bench of a repo is not in this list: list_repos shows it. " +
+      "An older Spec Studio reports no view, area or Workspace bench.",
+    inputSchema: {},
   },
 ];

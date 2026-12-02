@@ -1,13 +1,14 @@
-// The tools send_message, read_messages and upload_attachment. They use the
-// spec store and the bench store, with the Mac online or offline. A repo with a
-// slug means the spec; a repo with no slug means the repo's bench.
-import { repoKeyOf } from "./store/address.js";
+// The tools send_message, read_messages, upload_attachment and list_benches.
+// They use the spec store and the bench store, with the Mac online or offline.
+// A repo with a slug means the spec; a repo with no slug means the repo's
+// bench; a bench name means a view, area or Workspace bench (a scope bench).
+import { repoKeyOf, scopeKindOf } from "./store/address.js";
 import { BenchNotFoundError, BenchRefusedError, SpecClosingError, SpecDroppedError, SpecNotFoundError, StoreMovingError, StoreRefusedError, StoreUnavailableError } from "./store/errors.js";
 import type { BenchStore, SpecStore } from "./store/types.js";
 import type { ToolText } from "./offline.js";
-import type { Attachment, BenchAddress, BenchMessage, BenchState, Message, SpecAddress, StatusChange, Turn } from "./rules/types.js";
+import type { Attachment, BenchAddress, BenchMessage, BenchScope, BenchState, Message, SpecAddress, StatusChange, Turn } from "./rules/types.js";
 import type { ReadResult } from "./rules/specRules.js";
-import { BENCH_ARCHIVED_REFUSAL, BENCH_ARCHIVED_TEXT, BENCH_GONE_TEXT, effectiveTurn, pauseOf } from "./rules/types.js";
+import { BENCH_ARCHIVED_REFUSAL, BENCH_ARCHIVED_TEXT, BENCH_GONE_TEXT, SCOPE_BENCH_GONE_TEXT, effectiveTurn, pauseOf } from "./rules/types.js";
 import { limitText, NO_BUCKET_TEXT, type AttachmentOwner, type Attachments } from "./attachments.js";
 
 export const READ_WAIT_MS = 20_000;
@@ -57,20 +58,45 @@ export function noBenchText(repo: string): string {
 export const OLD_APP_BENCH_TEXT =
   "The Spec Studio on the Mac does not take bench messages. Update Spec Studio on the Mac to message a bench.";
 
+/** The answer of list_benches when the Mac reported no scope bench. */
+export const NO_SCOPE_BENCHES_TEXT =
+  "The Mac reported no view, area or Workspace bench. An older Spec Studio reports none.";
+
+/** The tool's text when no scope bench has the name. */
+export function noScopeBenchText(name: string): string {
+  return `The Mac reported no view, area or Workspace bench with the name "${name}". Call list_benches for the names of the benches.`;
+}
+
+/** A scope bench as a refusal names it: "<kind> <name>". */
+function scopeLabel(scope: BenchScope): string {
+  return `${scope.kind} ${scope.name}`;
+}
+
+/** A name as a bench argument compares it: no case, and single spaces. */
+function nameKey(name: string): string {
+  return name.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+/** The order of the kinds in list_benches. */
+const KIND_ORDER = { workspace: 0, area: 1, view: 2 } as const;
+
 /** The last part of a repo path: its name. */
 function repoName(path: string): string {
   const parts = path.replace(/\/+$/, "").split("/");
   return parts[parts.length - 1] ?? path;
 }
 
-/** A bench message as read_messages shows it: its repo and "bench": true in place of the spec. */
-function shownBench(message: BenchMessage, repo: string | undefined) {
+/**
+ * A bench message as read_messages shows it: its repo and "bench": true in
+ * place of the spec. A message of a scope bench has its name and kind in place of the repo.
+ */
+function shownBench(message: BenchMessage, repo: string | undefined, scope?: BenchScope) {
   return {
     seq: message.seq,
     id: message.id,
     from: message.from,
     bench: true as const,
-    repo: repo ?? message.bench.repo ?? null,
+    ...(scope ? { name: scope.name, kind: scope.kind } : { repo: repo ?? message.bench.repo ?? null }),
     text: message.text,
     ...(message.replyTo ? { replyTo: message.replyTo } : {}),
     ...(message.attachments ? { attachments: message.attachments } : {}),
@@ -117,6 +143,7 @@ export class MessageTools {
       if (tool === "send_message") return await this.send(args);
       if (tool === "read_messages") return await this.read(args);
       if (tool === "upload_attachment") return await this.upload(args);
+      if (tool === "list_benches") return await this.listBenches();
       return { ok: false, text: `The relay has no tool ${tool}.` };
     } catch (error) {
       if (error instanceof SpecDroppedError) {
@@ -129,7 +156,10 @@ export class MessageTools {
         return { ok: false, text: `The relay has no synced spec with this repo and slug. ${await this.lastSyncText()} Check them with list_specs.` };
       }
       if (error instanceof BenchRefusedError) return { ok: false, text: benchRefusal(error.message) };
-      if (error instanceof BenchNotFoundError) return { ok: false, text: await this.noBench(str(args.repo) ?? "") };
+      if (error instanceof BenchNotFoundError) {
+        const name = str(args.bench);
+        return { ok: false, text: name ? noScopeBenchText(name) : await this.noBench(str(args.repo) ?? "") };
+      }
       if (error instanceof StoreUnavailableError) return { ok: false, text: error.message };
       if (error instanceof StoreRefusedError) return { ok: false, text: `The relay's store refused the call: ${error.message}` };
       return { ok: false, text: "The relay cannot reach its store now. Try again later." };
@@ -187,6 +217,64 @@ export class MessageTools {
     return null;
   }
 
+  /**
+   * The scope benches that the Mac reported in its last benches frame: each
+   * view, area and Workspace bench with its name, kind and reach.
+   */
+  private async scopeBenches() {
+    const listed = await this.o.benches!.list();
+    return listed.flatMap((d) =>
+      scopeKindOf(d.repoKey) && d.memo.scope && d.memo.reason !== SCOPE_BENCH_GONE_TEXT ? [{ repoKey: d.repoKey, memo: d.memo, scope: d.memo.scope }] : [],
+    );
+  }
+
+  /**
+   * The scope bench with this name (no case), or "<kind> <name>". Two matches
+   * are a refusal that names each bench; no match is the tool's error text.
+   */
+  private async findScopeBench(name: string): Promise<{ state: BenchState; scope: BenchScope } | string> {
+    const want = nameKey(name);
+    const matches = (await this.scopeBenches()).filter(
+      (d) => nameKey(d.scope.name) === want || nameKey(scopeLabel(d.scope)) === want,
+    );
+    if (matches.length > 1) {
+      const names = matches.map((d) => `"${scopeLabel(d.scope)}"`).sort();
+      throw new BenchRefusedError(
+        `More than one bench has the name "${name}": ${names.join(", ")}. Give the kind and the name, for example ${names[0]}.`,
+      );
+    }
+    if (matches.length === 0) return noScopeBenchText(name);
+    const state = await this.o.benches!.get({ repoKey: matches[0].repoKey });
+    if (!state) return noScopeBenchText(name);
+    return { state, scope: state.scope ?? matches[0].scope };
+  }
+
+  /** The check of a bench argument: no repo and no slug with it, and a relay with benches. Null when it is valid. */
+  private benchArgText(args: Record<string, unknown>): string | null {
+    if (str(args.repo) || str(args.slug)) return "Give the bench or the repo, not both. A bench takes no slug.";
+    if (!this.o.benches) return "The relay keeps no benches.";
+    return null;
+  }
+
+  /** list_benches: the view, area and Workspace benches that the Mac reported. */
+  private async listBenches(): Promise<ToolText> {
+    if (!this.o.benches) return { ok: false, text: "The relay keeps no benches." };
+    const benches = (await this.scopeBenches())
+      .map((d) => ({
+        bench: d.scope.name,
+        kind: d.scope.kind,
+        reach: d.scope.reach,
+        open: d.memo.open,
+        turn: d.memo.turn,
+        canMessage: d.memo.canMessage,
+        ...(d.memo.canMessage ? {} : { reason: d.memo.reason }),
+        stateAt: d.memo.stateAt,
+      }))
+      .sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || a.bench.localeCompare(b.bench));
+    if (benches.length === 0) return { ok: true, text: NO_SCOPE_BENCHES_TEXT };
+    return { ok: true, text: JSON.stringify({ benches }, null, 2) };
+  }
+
   /** The attachments of a message, from their object keys. A string is the tool's error. */
   private async attachmentsOf(args: Record<string, unknown>, owner: AttachmentOwner, what: string): Promise<Attachment[] | string> {
     const keys = Array.isArray(args.attachments) ? args.attachments.filter((k): k is string => typeof k === "string") : [];
@@ -204,6 +292,13 @@ export class MessageTools {
     const repo = str(args.repo);
     const slug = str(args.slug);
     const text = str(args.text);
+    const name = str(args.bench);
+    if (name) {
+      const refused = this.benchArgText(args);
+      if (refused) return { ok: false, text: refused };
+      if (!text) return { ok: false, text: "Give the bench and the text." };
+      return this.sendToScopeBench(name, text, args);
+    }
     if (!slug && this.o.benches) {
       if (!repo || !text) return { ok: false, text: "Give the repo and the text." };
       return this.sendToBench(repo, text, args);
@@ -301,9 +396,55 @@ export class MessageTools {
     };
   }
 
+  /** send_message with a bench name: the message goes to that view, area or Workspace bench. */
+  private async sendToScopeBench(name: string, text: string, args: Record<string, unknown>): Promise<ToolText> {
+    const found = await this.findScopeBench(name);
+    if (typeof found === "string") return { ok: false, text: found };
+    const { state, scope } = found;
+    if (!state.canMessage) throw new BenchRefusedError(state.reason);
+    const bench: BenchAddress = { repoKey: state.bench.repoKey };
+    const attachments = await this.attachmentsOf(args, { ...bench, bench: true }, "bench");
+    if (typeof attachments === "string") return { ok: false, text: attachments };
+    const { seq, message } = await this.o.benches!.send(bench, {
+      text,
+      replyTo: str(args.replyTo),
+      ...(attachments.length > 0 ? { attachments } : {}),
+    });
+    const pushed = this.o.pushBench?.(bench, message) ?? false;
+    const label = `the ${scope.kind} bench ${scope.name}`;
+    const note = pushed
+      ? `The message is queued for ${label}.`
+      : `The message is queued for ${label}. It waits for the Mac, and the Mac takes it after it connects.`;
+    return {
+      ok: true,
+      text: JSON.stringify({ seq, id: message.id, bench: { name: scope.name, kind: scope.kind }, createdAt: message.createdAt, note }),
+    };
+  }
+
+  /** read_messages with a bench name: the messages of that bench after the cursor. */
+  private async readScopeBench(name: string, args: Record<string, unknown>): Promise<ToolText> {
+    const found = await this.findScopeBench(name);
+    if (typeof found === "string") return { ok: false, text: found };
+    const { state, scope } = found;
+    const after = typeof args.after === "number" ? args.after : undefined;
+    const result = await this.o.benches!.read({ repoKey: state.bench.repoKey }, after, this.waitMs);
+    const messages = await this.withUrls(result.messages.map((m) => shownBench(m, undefined, scope)));
+    const cursor = messages.length > 0 ? messages[messages.length - 1].seq : (after ?? 0);
+    return {
+      ok: true,
+      text: JSON.stringify({ bench: { name: scope.name, kind: scope.kind }, stateAt: result.stateAt, cursor, messages }, null, 2),
+    };
+  }
+
   private async read(args: Record<string, unknown>): Promise<ToolText> {
     const repo = str(args.repo);
     const slug = str(args.slug);
+    const name = str(args.bench);
+    if (name) {
+      const refused = this.benchArgText(args);
+      if (refused) return { ok: false, text: refused };
+      return this.readScopeBench(name, args);
+    }
     if (!slug && repo && this.o.benches) return this.readBench(repo, args);
     if (slug) {
       if (!repo) return { ok: false, text: "Give the repo with the slug." };
@@ -363,13 +504,20 @@ export class MessageTools {
     const contentType = str(args.contentType);
     // Wrapped base64 (for example 76-character lines) is valid: drop the whitespace first.
     const base64 = str(args.base64)?.replace(/\s+/g, "");
+    const name = str(args.bench);
+    if (name) {
+      const refused = this.benchArgText(args);
+      if (refused) return { ok: false, text: refused };
+    }
     const toBench = !slug && this.o.benches !== undefined;
-    if (!repo || (!slug && !toBench) || !filename || !contentType || !base64) {
+    if (!filename || !contentType || !base64 || (!name && (!repo || (!slug && !toBench)))) {
       return {
         ok: false,
-        text: toBench
-          ? "Give the repo, the filename, the contentType and the base64 contents."
-          : "Give the repo, the slug, the filename, the contentType and the base64 contents.",
+        text: name
+          ? "Give the bench, the filename, the contentType and the base64 contents."
+          : toBench
+            ? "Give the repo, the filename, the contentType and the base64 contents."
+            : "Give the repo, the slug, the filename, the contentType and the base64 contents.",
       };
     }
     if (!this.o.attachments.enabled) return { ok: false, text: NO_BUCKET_TEXT };
@@ -383,13 +531,17 @@ export class MessageTools {
     const body = Buffer.from(base64, "base64");
     if (body.length > max) return { ok: false, text: `The file is ${body.length} bytes. ${limitText(max)}` };
     let owner: AttachmentOwner;
-    if (slug) {
-      const spec: SpecAddress = { repoKey: repoKeyOf(repo), slug, repo };
+    if (name) {
+      const found = await this.findScopeBench(name);
+      if (typeof found === "string") return { ok: false, text: found };
+      owner = { repoKey: found.state.bench.repoKey, bench: true };
+    } else if (slug) {
+      const spec: SpecAddress = { repoKey: repoKeyOf(repo!), slug, repo: repo! };
       if (!(await this.o.specs.state(spec))) throw new SpecNotFoundError();
       owner = spec;
     } else {
-      const state = await this.findBench(repo);
-      if (!state) return { ok: false, text: await this.noBench(repo) };
+      const state = await this.findBench(repo!);
+      if (!state) return { ok: false, text: await this.noBench(repo!) };
       owner = { ...state.bench, bench: true };
     }
     const attachment = await this.o.attachments.upload(owner, filename, contentType, body);
@@ -410,7 +562,7 @@ export class MessageTools {
       const specs: Array<
         { repo: string | null; slug: string; stage: string; cursor: number } & ReturnType<typeof freshness>
       > = [];
-      const benches: Array<{ repo: string | null; cursor: number }> = [];
+      const benches: Array<{ repo: string | null; cursor: number } | { name: string; kind: string; cursor: number }> = [];
       const messages: Array<ReturnType<typeof shown> | ReturnType<typeof shownBench>> = [];
       for (const item of listed) {
         const result = await this.o.specs.read(item, undefined, 0, true).catch(() => null);
@@ -429,9 +581,17 @@ export class MessageTools {
         for (const item of await this.o.benches.list({ pendingForCoordinator: true })) {
           const result = await this.o.benches.read(item, undefined, 0, true).catch(() => null);
           if (!result || result.messages.length === 0) continue;
+          const cursor = result.messages[result.messages.length - 1].seq;
+          // A scope bench shows its name and kind in place of the repo.
+          const scope = scopeKindOf(item.repoKey) ? item.memo.scope : undefined;
+          if (scope) {
+            messages.push(...result.messages.map((m) => shownBench(m, undefined, scope)));
+            benches.push({ name: scope.name, kind: scope.kind, cursor });
+            continue;
+          }
           const path = item.memo.repo ?? undefined;
           messages.push(...result.messages.map((m) => shownBench(m, path)));
-          benches.push({ repo: path ?? null, cursor: result.messages[result.messages.length - 1].seq });
+          benches.push({ repo: path ?? null, cursor });
         }
       }
       if (messages.length > 0 || Date.now() >= end) {
