@@ -1,6 +1,6 @@
 // The bench frames (desk-levels R1.S2). An agent that sends `benches` gets
 // bench-* frames. The old desk-* frames are removed (async-stores R9): the
-// relay ignores them.
+// relay answers each one with an error frame and sends no bench message.
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { eventually, harness, startTestServer } from "./storeHarness.js";
