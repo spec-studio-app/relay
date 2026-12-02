@@ -52,7 +52,7 @@ test("R1.S2: a version 3 hello with no wires gets a welcome, and the relay keeps
     await h.startConfig();
     const agent = await connectAgent(t.base, AGENT_SECRET, HELLO);
     const welcome = await agent.next("welcome");
-    assert.deepEqual(welcome, { type: "welcome", version: 3, relayVersion: RELAY_VERSION, wires: [3], benches: true, desks: true, scopeBenches: true, store: { plugin: "json", storeId: `json:${h.dataDir}` } });
+    assert.deepEqual(welcome, { type: "welcome", version: 3, relayVersion: RELAY_VERSION, wires: [3], benches: true, scopeBenches: true, store: { plugin: "json", storeId: `json:${h.dataDir}` } });
     assert.equal(t.relay.hub.wireVersion, 3);
     const repos = await eventually(() => h.configStore.repos());
     assert.deepEqual(repos.repos, HELLO.repos);
@@ -245,7 +245,7 @@ test("R1.S1: a hello with wires and an app version gets a welcome with the commo
   try {
     await h.startConfig();
     const agent = await connectAgent(t.base, AGENT_SECRET, { ...HELLO, agentVersion: "0.1.2", wires: [3] });
-    assert.deepEqual(await agent.next("welcome"), { type: "welcome", version: 3, relayVersion: RELAY_VERSION, wires: [3], benches: true, desks: true, scopeBenches: true, store: { plugin: "json", storeId: `json:${h.dataDir}` } });
+    assert.deepEqual(await agent.next("welcome"), { type: "welcome", version: 3, relayVersion: RELAY_VERSION, wires: [3], benches: true, scopeBenches: true, store: { plugin: "json", storeId: `json:${h.dataDir}` } });
     assert.deepEqual(t.relay.hub.lastAgent?.wires, [3]);
     assert.equal(t.relay.hub.lastAgent?.appVersion, "0.1.2");
     assert.equal(t.relay.hub.lastAgent?.compatible, true);
@@ -398,11 +398,11 @@ test("a relay with no desk store says nothing about desks in its welcome", async
   try {
     const agent = await connectAgent(t.base, AGENT_SECRET, HELLO);
     const welcome = await agent.next("welcome");
-    assert.equal("desks" in welcome, false);
+    assert.equal("benches" in welcome, false);
     assert.equal("benches" in welcome, false);
     assert.equal("scopeBenches" in welcome, false);
     // A desks frame on such a relay is ignored.
-    agent.send({ type: "desks", desks: [deskEntry()] });
+    agent.send({ type: "benches", benches: [deskEntry()] });
     await sleep(200);
     assert.deepEqual(agent.frames, []);
     assert.equal(t.relay.hub.benchesConnected, false);
@@ -412,7 +412,7 @@ test("a relay with no desk store says nothing about desks in its welcome", async
   }
 });
 
-test("R2.S3, R6.S1: a desks frame saves each desk, and then the relay pushes the desk messages that wait", async () => {
+test("R2.S3, R6.S1: a benches frame saves each desk, and then the relay pushes the desk messages that wait", async () => {
   const h = await harness(env);
   const t = await h.relay();
   try {
@@ -421,18 +421,18 @@ test("R2.S3, R6.S1: a desks frame saves each desk, and then the relay pushes the
     await h.benches.report(deskEntry({ open: false, turn: null }));
     const waiting = await h.benches.send(DESK, { text: "Is CI green on main?" });
     const agent = await connectAgent(t.base, AGENT_SECRET, HELLO);
-    assert.equal((await agent.next("welcome")).desks, true);
+    assert.equal((await agent.next("welcome")).benches, true);
     // No desk frame before the agent's desks frame.
     await sleep(300);
-    assert.equal(agent.frames.some((f) => f.type === "desk-message"), false);
+    assert.equal(agent.frames.some((f) => f.type === "bench-message"), false);
     assert.equal(t.relay.hub.benchesConnected, false);
 
-    agent.send({ type: "desks", desks: [deskEntry(), { repoKey: repoKeyOf("/Users/me/code/site"), repo: "/Users/me/code/site", open: false, turn: null, canMessage: false, reason: "Sync is off for this repo on the Mac." }] });
-    const pushed = await agent.next("desk-message");
-    assert.deepEqual(pushed.desk, DESK);
+    agent.send({ type: "benches", benches: [deskEntry(), { repoKey: repoKeyOf("/Users/me/code/site"), repo: "/Users/me/code/site", open: false, turn: null, canMessage: false, reason: "Sync is off for this repo on the Mac." }] });
+    const pushed = await agent.next("bench-message");
+    assert.deepEqual(pushed.bench, DESK);
     assert.equal(pushed.seq, waiting.seq);
     assert.equal(pushed.message.id, waiting.message.id);
-    assert.deepEqual(pushed.message.desk, DESK);
+    assert.deepEqual(pushed.message.bench, DESK);
     assert.equal(pushed.message.text, "Is CI green on main?");
     assert.equal(pushed.message.spec, undefined);
     assert.equal(t.relay.hub.benchesConnected, true);
@@ -443,9 +443,9 @@ test("R2.S3, R6.S1: a desks frame saves each desk, and then the relay pushes the
     assert.equal(site?.canMessage, false);
     assert.equal(site?.reason, "Sync is off for this repo on the Mac.");
 
-    // A message that is still not acked goes again after the next desks frame.
-    agent.send({ type: "desks", desks: [deskEntry({ turn: { turn: "working", needsYou: false } })] });
-    assert.equal((await agent.next("desk-message")).message.id, waiting.message.id);
+    // A message that is still not acked goes again after the next benches frame.
+    agent.send({ type: "benches", benches: [deskEntry({ turn: { turn: "working", needsYou: false } })] });
+    assert.equal((await agent.next("bench-message")).message.id, waiting.message.id);
     // The repo that the frame no longer lists left Spec Studio: its desk takes no more messages.
     const left = await eventually(async () => {
       const state = await h.benches.get({ repoKey: repoKeyOf("/Users/me/code/site") });
@@ -455,13 +455,13 @@ test("R2.S3, R6.S1: a desks frame saves each desk, and then the relay pushes the
     assert.equal(left.open, false);
 
     // The Mac takes it.
-    agent.send({ type: "desk-delivered", desk: DESK, seq: waiting.seq });
+    agent.send({ type: "bench-delivered", bench: DESK, seq: waiting.seq });
     await eventually(async () => (await h.benches.get(DESK))?.mac.messages.length === 0);
 
     // A new message goes at once to the desk-capable connection.
     const next = await h.benches.send(DESK, { text: "Thanks." });
     assert.equal(t.relay.hub.pushBenchMessage(DESK, next.message), true);
-    assert.equal((await agent.next("desk-message")).message.text, "Thanks.");
+    assert.equal((await agent.next("bench-message")).message.text, "Thanks.");
     await agent.close();
   } finally {
     await t.close();
@@ -478,9 +478,9 @@ test("R2.S4: desk-delivered with an error bounces the message to Claude AI with 
     const { seq, message } = await h.benches.send(DESK, { text: "Run the tests." });
     const agent = await connectAgent(t.base, AGENT_SECRET, HELLO);
     await agent.next("welcome");
-    agent.send({ type: "desks", desks: [deskEntry({ canMessage: false, reason: BENCH_OFF_TEXT })] });
-    await agent.next("desk-message");
-    agent.send({ type: "desk-delivered", desk: { repoKey: DESK.repoKey }, seq, error: BENCH_OFF_TEXT });
+    agent.send({ type: "benches", benches: [deskEntry({ canMessage: false, reason: BENCH_OFF_TEXT })] });
+    await agent.next("bench-message");
+    agent.send({ type: "bench-delivered", bench: { repoKey: DESK.repoKey }, seq, error: BENCH_OFF_TEXT });
     const state = await eventually(async () => {
       const s = await h.benches.get(DESK);
       return s && s.mac.messages.length === 0 && s.coordinator.messages.length === 1 ? s : null;
@@ -503,24 +503,24 @@ test("R4.S1, R6.S2: desk-sync adds the replies once and answers desk-synced; a f
     await h.startConfig();
     const agent = await connectAgent(t.base, AGENT_SECRET, HELLO);
     await agent.next("welcome");
-    agent.send({ type: "desks", desks: [deskEntry()] });
+    agent.send({ type: "benches", benches: [deskEntry()] });
     const lines = [
       { line: 1, event: { t: "2026-11-24T10:00:00Z", kind: "message", id: "r1", text: "CI is green on main.", replyTo: "abc" } },
       { line: 2, event: { t: "2026-11-24T10:01:00Z", kind: "message", id: "r2", text: "Done." } },
     ];
-    agent.send({ type: "desk-sync", desk: DESK, lines });
-    assert.deepEqual(await agent.next("desk-synced"), { type: "desk-synced", desk: DESK, line: 2 });
+    agent.send({ type: "bench-sync", bench: DESK, lines });
+    assert.deepEqual(await agent.next("bench-synced"), { type: "bench-synced", bench: DESK, line: 2 });
     // The same lines again (the agent did not get desk-synced): one copy only.
-    agent.send({ type: "desk-sync", desk: DESK, lines });
-    assert.deepEqual(await agent.next("desk-synced"), { type: "desk-synced", desk: DESK, line: 2 });
+    agent.send({ type: "bench-sync", bench: DESK, lines });
+    assert.deepEqual(await agent.next("bench-synced"), { type: "bench-synced", bench: DESK, line: 2 });
     const state = await h.benches.get(DESK);
     assert.deepEqual(state?.coordinator.messages.map((m) => [m.id, m.text, m.replyTo ?? null]), [
       ["r1", "CI is green on main.", "abc"],
       ["r2", "Done.", null],
     ]);
-    agent.send({ type: "desk-sync", desk: DESK, lines: [{ line: 3, event: "not an object" }] });
-    assert.match((await agent.next("desk-synced", (f) => f.line === 3)).error, /not valid/);
-    agent.send({ type: "desks", desks: [{ repoKey: "nothex", repo: REPO, open: true, canMessage: true }] });
+    agent.send({ type: "bench-sync", bench: DESK, lines: [{ line: 3, event: "not an object" }] });
+    assert.match((await agent.next("bench-synced", (f) => f.line === 3)).error, /not valid/);
+    agent.send({ type: "benches", benches: [{ repoKey: "nothex", repo: REPO, open: true, canMessage: true }] });
     assert.match((await agent.next("error")).text, /not valid/);
     await agent.close();
   } finally {
@@ -536,15 +536,15 @@ test("R6.S1: the pending scan pushes a desk message that the send did not push",
     await h.startConfig();
     const agent = await connectAgent(t.base, AGENT_SECRET, HELLO);
     await agent.next("welcome");
-    agent.send({ type: "desks", desks: [deskEntry()] });
+    agent.send({ type: "benches", benches: [deskEntry()] });
     await eventually(async () => (await h.benches.get(DESK))?.canMessage === true);
     // A send straight to the store (no push): the scan finds it.
     const { message } = await h.benches.send(DESK, { text: "Found by the scan." });
-    const pushed = await agent.next("desk-message", (f) => f.message.id === message.id);
+    const pushed = await agent.next("bench-message", (f) => f.message.id === message.id);
     assert.equal(pushed.message.text, "Found by the scan.");
     // It goes once per resendAfterMs.
     await sleep(1000);
-    assert.equal(agent.frames.filter((f) => f.type === "desk-message").length, 0);
+    assert.equal(agent.frames.filter((f) => f.type === "bench-message").length, 0);
     await agent.close();
   } finally {
     await t.close();
@@ -559,7 +559,7 @@ test("R4.S4: upload-url with a desk gives an object key in the desk's own prefix
     await h.startConfig();
     const agent = await connectAgent(t.base, AGENT_SECRET, HELLO);
     await agent.next("welcome");
-    agent.send({ type: "upload-url", id: "u1", desk: DESK, filename: "build.log", contentType: "text/plain", size: 12, sha256: "ab" });
+    agent.send({ type: "upload-url", id: "u1", bench: DESK, filename: "build.log", contentType: "text/plain", size: 12, sha256: "ab" });
     const answer = await agent.next("upload-url");
     assert.equal(answer.ok, true);
     assert.ok(answer.objectKey.startsWith(`${h.deployId}/${DESK.repoKey}/_desk/`), answer.objectKey);
@@ -571,19 +571,19 @@ test("R4.S4: upload-url with a desk gives an object key in the desk's own prefix
   }
 });
 
-test("the hub keeps a valid archivedRepos list of a desks frame and ignores one that is not valid", async () => {
+test("the hub keeps a valid archivedRepos list of a benches frame and ignores one that is not valid", async () => {
   const h = await harness(env);
   const t = await h.relay();
   try {
     await h.startConfig();
     const agent = await connectAgent(t.base, AGENT_SECRET, HELLO);
     await agent.next("welcome");
-    agent.send({ type: "desks", desks: [deskEntry()], archivedRepos: ["/Users/me/code/old", "/Users/me/code/old"] });
+    agent.send({ type: "benches", benches: [deskEntry()], archivedRepos: ["/Users/me/code/old", "/Users/me/code/old"] });
     const kept = await eventually(() => h.configStore.archivedRepos());
     assert.deepEqual(kept.repos, ["/Users/me/code/old"]);
     // Not a list of paths: the relay keeps the last list.
-    agent.send({ type: "desks", desks: [deskEntry()], archivedRepos: [42] });
-    agent.send({ type: "desks", desks: [deskEntry()], archivedRepos: "/x" });
+    agent.send({ type: "benches", benches: [deskEntry()], archivedRepos: [42] });
+    agent.send({ type: "benches", benches: [deskEntry()], archivedRepos: "/x" });
     await sleep(300);
     assert.deepEqual((await h.configStore.archivedRepos())?.repos, ["/Users/me/code/old"]);
     await agent.close();

@@ -38,12 +38,9 @@
 //     workflow runs and is not dropped, after the earlier sync frames of that
 //     spec. No answer frame.
 // Benches (a bench is the session of a repo with no spec; its old name was
-// desk). The wire version stays 3. The welcome says "benches": true and also
-// "desks": true when the relay has a bench store. An agent sends no bench
-// frame to a relay without it. The relay uses one family of frames for each
-// connection: the family of the last benches or desks frame that the
-// connection sent. An agent that sent a "benches" frame gets the bench-* frames. An older agent
-// that sent a "desks" frame gets the desk-* frames, with the same meaning.
+// desk). The wire version stays 3. The welcome says "benches": true when the
+// relay has a bench store. An agent sends no bench frame to a relay without
+// it. A connection gets bench-message frames after it sent a benches frame.
 //   agent -> relay: {"type":"benches","benches":[{"repoKey","repo","open","turn","canMessage","reason"}]}
 //     The state of each bench. The relay saves each one and pushes every bench
 //     message that waits for the Mac. No answer, or an "error" frame.
@@ -62,9 +59,9 @@
 //   {"repoKey","name","kind":"view"|"area"|"workspace","reach":<n>,"open","turn","canMessage","reason"}
 // The other bench frames (message, delivered, sync, upload-url) carry
 // {"repoKey":"<scope key>"} with no "repo".
-// The old frames of an older agent: "desks" (with the list in "desks"),
-// "desk-message" (with "desk" in the frame and in the message),
-// "desk-delivered", "desk-sync", "desk-synced", and upload-url with "desk".
+// The old desk-* frames of an older agent ("desks", "desk-message",
+// "desk-delivered", "desk-sync", "desk-synced", and upload-url with "desk") are
+// removed. The relay answers each with an error frame (upload-url: ok false).
 // The shared store (the app's specs/plugins-are-the-backend, contract 4; the
 // wire version stays 3). When the relay's plugin gave a storeId in its
 // handshake, the welcome has "store": {"plugin":"<name>","storeId":"<id>"}.
@@ -88,7 +85,7 @@
 //     With an "error" field when the relay did not apply them. A relay with
 //     no "store" in its welcome refuses such a frame.
 // Archived repos (the app's specs/pause-and-archive; the wire version stays 3).
-// The benches frame (and the old desks frame), which the agent sends again on
+// The benches frame, which the agent sends again on
 // each change, and the hello may carry "archivedRepos": the paths of the repos
 // that the user archived.
 //   agent -> relay: {"type":"benches","benches":[...],"archivedRepos":["/Users/me/code/old"]}
@@ -103,7 +100,7 @@ import type { Logger } from "./log.js";
 import type { AgentBackend } from "./backend.js";
 import { INCOMPATIBLE_CLOSE_CODE, MIN_APP_VERSION_FOR_WIRE, RELAY_VERSION, SUPPORTED_WIRES, WIRE_VERSION } from "./version.js";
 import type { BenchAddress, BenchMessage, BenchReport, Message, SpecAddress } from "./rules/types.js";
-import { BENCH_ARCHIVED_TEXT, BENCH_GONE_TEXT, SCOPE_BENCH_GONE_TEXT, oldDeskMessage } from "./rules/types.js";
+import { BENCH_ARCHIVED_TEXT, BENCH_GONE_TEXT, SCOPE_BENCH_GONE_TEXT } from "./rules/types.js";
 import { repoKeyOf, scopeKindOf } from "./store/address.js";
 import { StoreUnavailableError } from "./store/errors.js";
 
@@ -135,11 +132,10 @@ export function failureReason(error: unknown): string {
 
 /**
  * The benches error for the Mac: the benches that did not save, with the text
- * that the Mac shows for each. An older agent (family "desk") reads "desk".
+ * that the Mac shows for each.
  */
-export function benchesErrorText(failed: Array<{ repoKey: string; error: unknown }>, family: BenchFamily = "bench"): string {
-  const noun = family === "desk" ? "desk" : "bench";
-  const which = failed.length === 1 ? `the ${noun} of 1 repo` : `the ${noun}s of ${failed.length} repos`;
+export function benchesErrorText(failed: Array<{ repoKey: string; error: unknown }>): string {
+  const which = failed.length === 1 ? "the bench of 1 repo" : `the benches of ${failed.length} repos`;
   const items = failed.map((f) => `${f.repoKey}: ${storeText(f.error, "The store did not save it.")}`);
   return `The relay cannot save ${which} now. ${items.join("; ")}`.slice(0, 2000);
 }
@@ -205,18 +201,6 @@ function specKey(spec: { repoKey: string; slug: string }): string {
 }
 
 export const DEFAULT_PENDING_SCAN_MS = 60_000;
-/**
- * The family of the bench frames that a connection uses: "bench" (the frames
- * benches, bench-message and so on) or "desk" (the frames of an older agent).
- */
-export type BenchFamily = "bench" | "desk";
-
-/** The names of the frames of a family. */
-const FRAMES: Record<BenchFamily, { list: string; message: string; synced: string }> = {
-  bench: { list: "benches", message: "bench-message", synced: "bench-synced" },
-  desk: { list: "desks", message: "desk-message", synced: "desk-synced" },
-};
-
 /** How long after a welcome a current app has sent its benches frame. */
 export const BENCHES_FRAME_WAIT_MS = 15_000;
 
@@ -283,8 +267,8 @@ export class AgentHub {
    */
   private readonly pushed = new WeakMap<WebSocket, Map<string, number>>();
   private lastHello: AgentRecord | null = null;
-  /** The family of the frames of each socket that sent a benches or a desks frame: only these sockets get bench messages. */
-  private readonly benchFamily = new WeakMap<WebSocket, BenchFamily>();
+  /** The sockets that sent a benches frame: only these sockets get bench messages. */
+  private readonly benchSockets = new WeakSet<WebSocket>();
   /** When each connection got its welcome (ms). */
   private readonly welcomedAt = new WeakMap<WebSocket, number>();
   /** The repo keys of the newest benches frame. A gone write of an older frame checks it, so it cannot undo a newer frame. */
@@ -497,16 +481,16 @@ export class AgentHub {
       this.delivered(ws, m);
       return;
     }
-    if (m.type === "benches" || m.type === "desks") {
-      this.benchesFrame(ws, m, m.type === "desks" ? "desk" : "bench");
+    if (m.type === "benches") {
+      this.benchesFrame(ws, m);
       return;
     }
-    if (m.type === "bench-delivered" || m.type === "desk-delivered") {
-      this.benchDelivered(ws, m, m.type === "desk-delivered" ? "desk" : "bench");
+    if (m.type === "bench-delivered") {
+      this.benchDelivered(ws, m);
       return;
     }
-    if (m.type === "bench-sync" || m.type === "desk-sync") {
-      this.benchSync(ws, m, m.type === "desk-sync" ? "desk" : "bench");
+    if (m.type === "bench-sync") {
+      this.benchSync(ws, m);
       return;
     }
     if (m.type === "upload-url" || m.type === "download-url") {
@@ -608,7 +592,7 @@ export class AgentHub {
       version,
       relayVersion: this.options.relayVersion ?? RELAY_VERSION,
       wires: [...SUPPORTED_WIRES],
-      ...(backend.benches ? { benches: true, desks: true, scopeBenches: true } : {}),
+      ...(backend.benches ? { benches: true, scopeBenches: true } : {}),
       ...(this.storeOf(backend) ? { store: this.storeOf(backend) } : {}),
     });
     const repos = Array.isArray(m.repos) ? m.repos.filter((r): r is string => typeof r === "string") : [];
@@ -687,7 +671,7 @@ export class AgentHub {
     } catch {
       this.options.log({ event: "push_pending_failed" });
     }
-    if (this.benchFamily.has(ws)) await this.pushPendingBenches(ws, this.options.resendAfterMs ?? DEFAULT_PENDING_SCAN_MS);
+    if (this.benchSockets.has(ws)) await this.pushPendingBenches(ws, this.options.resendAfterMs ?? DEFAULT_PENDING_SCAN_MS);
   }
 
   /**
@@ -706,8 +690,7 @@ export class AgentHub {
   }
 
   private pushBenchTo(ws: WebSocket, bench: BenchAddress, message: BenchMessage, resendAfterMs?: number): void {
-    const family = this.benchFamily.get(ws);
-    if (this.versions.get(ws) !== WIRE_VERSION || !family) return;
+    if (this.versions.get(ws) !== WIRE_VERSION || !this.benchSockets.has(ws)) return;
     let pushed = this.pushed.get(ws);
     if (!pushed) {
       pushed = new Map();
@@ -717,15 +700,13 @@ export class AgentHub {
     const now = performance.now();
     if (at !== undefined && (resendAfterMs === undefined || now - at < resendAfterMs)) return;
     pushed.set(message.id, now);
-    // An older agent reads "desk" in the frame and in the message.
-    if (family === "desk") this.send(ws, { type: FRAMES.desk.message, desk: wireBench(bench), seq: message.seq, message: oldDeskMessage(message) });
-    else this.send(ws, { type: FRAMES.bench.message, bench: wireBench(bench), seq: message.seq, message });
+    this.send(ws, { type: "bench-message", bench: wireBench(bench), seq: message.seq, message });
   }
 
   /** Push a new bench message to the Mac when an agent that takes bench messages is connected. */
   pushBenchMessage(bench: BenchAddress, message: BenchMessage): boolean {
     const ws = this.socket;
-    if (!ws || ws.readyState !== WebSocket.OPEN || this.versions.get(ws) !== WIRE_VERSION || !this.benchFamily.has(ws)) return false;
+    if (!ws || ws.readyState !== WebSocket.OPEN || this.versions.get(ws) !== WIRE_VERSION || !this.benchSockets.has(ws)) return false;
     this.pushBenchTo(ws, bench, message);
     return true;
   }
@@ -733,7 +714,7 @@ export class AgentHub {
   /** True when the agent is connected and takes bench messages. */
   get benchesConnected(): boolean {
     const ws = this.socket;
-    return !!ws && ws.readyState === WebSocket.OPEN && this.benchFamily.has(ws);
+    return !!ws && ws.readyState === WebSocket.OPEN && this.benchSockets.has(ws);
   }
 
   /**
@@ -745,7 +726,7 @@ export class AgentHub {
   macTakesBenches(): boolean | null {
     const ws = this.socket;
     if (!ws || ws.readyState !== WebSocket.OPEN) return null;
-    if (this.benchFamily.has(ws)) return true;
+    if (this.benchSockets.has(ws)) return true;
     const welcomed = this.welcomedAt.get(ws);
     if (welcomed === undefined) return null;
     return this.options.now().getTime() - welcomed > BENCHES_FRAME_WAIT_MS ? false : null;
@@ -783,22 +764,21 @@ export class AgentHub {
     return this.lastArchivedKeys.has(repoKey) ? BENCH_ARCHIVED_TEXT : BENCH_GONE_TEXT;
   }
 
-  /** The agent's benches frame (or the desks frame of an older agent): save each bench, then push the waiting bench messages. */
-  private benchesFrame(ws: WebSocket, m: Record<string, unknown>, family: BenchFamily): void {
+  /** The agent's benches frame: save each bench, then push the waiting bench messages. */
+  private benchesFrame(ws: WebSocket, m: Record<string, unknown>): void {
     const benches = this.options.backend?.benches;
     if (!benches || this.versions.get(ws) !== WIRE_VERSION) {
       this.options.log({ event: "agent_bad_message" });
       return;
     }
-    const names = FRAMES[family];
-    const reports = parseBenchReports(m[names.list]);
+    const reports = parseBenchReports(m.benches);
     if (!reports) {
-      this.options.log({ event: "agent_bad_benches", frame: names.list });
-      this.send(ws, { type: "error", frame: names.list, text: `The ${names.list} frame is not valid.` });
+      this.options.log({ event: "agent_bad_benches", frame: "benches" });
+      this.send(ws, { type: "error", frame: "benches", text: "The benches frame is not valid." });
       return;
     }
-    this.benchFamily.set(ws, family);
-    this.options.log({ event: "agent_benches", frame: names.list, benches: reports.length });
+    this.benchSockets.add(ws);
+    this.options.log({ event: "agent_benches", frame: "benches", benches: reports.length });
     this.archivedRepos(m);
     // Each bench's frames apply in order (the benches frame and bench-sync).
     const saved = reports.map(
@@ -861,15 +841,15 @@ export class AgentHub {
       if (failed.length > 0) {
         const items = failed.map((f) => `${f.repoKey}: ${failureReason(f.error)}`);
         this.options.log({ event: "benches_failed", failed: failed.length, benches: items.join("; ").slice(0, 4 * REASON_MAX) });
-        this.send(ws, { type: "error", frame: names.list, text: benchesErrorText(failed, family) });
+        this.send(ws, { type: "error", frame: "benches", text: benchesErrorText(failed) });
       }
       if (ws.readyState === WebSocket.OPEN) await this.pushPendingBenches(ws, 0);
     });
   }
 
-  private benchDelivered(ws: WebSocket, m: Record<string, unknown>, family: BenchFamily): void {
+  private benchDelivered(ws: WebSocket, m: Record<string, unknown>): void {
     const benches = this.options.backend?.benches;
-    const bench = parseBench(family === "desk" ? m.desk : m.bench);
+    const bench = parseBench(m.bench);
     if (!benches || this.versions.get(ws) !== WIRE_VERSION || !bench || typeof m.seq !== "number") {
       this.options.log({ event: "agent_bad_message" });
       return;
@@ -886,21 +866,20 @@ export class AgentHub {
     });
   }
 
-  private benchSync(ws: WebSocket, m: Record<string, unknown>, family: BenchFamily): void {
+  private benchSync(ws: WebSocket, m: Record<string, unknown>): void {
     const benches = this.options.backend?.benches;
     if (!benches || this.versions.get(ws) !== WIRE_VERSION) {
       this.options.log({ event: "agent_bad_message" });
       return;
     }
-    const bench = parseBench(family === "desk" ? m.desk : m.bench);
+    const bench = parseBench(m.bench);
     const lines = parseLines(m.lines);
-    // The answer has the same family and the same address field as the frame.
     const synced = (extra: { line: number; error?: string }) =>
-      this.send(ws, family === "desk" ? { type: FRAMES.desk.synced, desk: wireBench(bench!), ...extra } : { type: FRAMES.bench.synced, bench: wireBench(bench!), ...extra });
+      this.send(ws, { type: "bench-synced", bench: wireBench(bench!), ...extra });
     if (!bench || !lines) {
       this.options.log({ event: "agent_bad_bench_sync" });
       const last = lastLineNumber(m.lines);
-      if (bench && last !== null) synced({ line: last, error: `The ${family}-sync frame is not valid.` });
+      if (bench && last !== null) synced({ line: last, error: "The bench-sync frame is not valid." });
       return;
     }
     const line = lines[lines.length - 1].line;
@@ -958,8 +937,8 @@ export class AgentHub {
     const id = m.id;
     try {
       if (m.type === "upload-url") {
-        // A bench's file has "bench" in place of "spec" ("desk" from an older agent).
-        const bench = m.spec === undefined && backend.benches ? parseBench(m.bench ?? m.desk) : null;
+        // A bench's file has "bench" in place of "spec".
+        const bench = m.spec === undefined && backend.benches ? parseBench(m.bench) : null;
         const spec = bench ? null : parseSpec(m.spec);
         if ((!spec && !bench) || typeof m.filename !== "string" || typeof m.size !== "number") {
           this.options.log({ event: "agent_frame_refused", frame: "upload-url", reason: "The upload-url frame is not valid." });
@@ -1281,7 +1260,7 @@ function cutName(name: string, max: number): string {
   return name.slice(0, code >= 0xd800 && code <= 0xdbff ? max - 1 : max);
 }
 
-/** The entries of a benches frame (or of a desks frame). Null when an entry breaks a rule. */
+/** The entries of a benches frame. Null when an entry breaks a rule. */
 export function parseBenchReports(value: unknown): BenchReport[] | null {
   if (!Array.isArray(value) || value.length > MAX_BENCHES) return null;
   const out: BenchReport[] = [];
