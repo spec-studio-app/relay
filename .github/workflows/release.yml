@@ -103,3 +103,19 @@ jobs:
           gh release create "$GITHUB_REF_NAME" "dist-chart/relay-$version.tgz" compose.yaml \
             --title "$GITHUB_REF_NAME" \
             --notes-file release-notes.txt
+
+      # A site deploy that waits for this relay version (the site's waits-for
+      # file) goes out now. Without the secret, or when the ping fails, the
+      # site's hourly run deploys; the release still passes.
+      - name: Ping the site
+        env:
+          GH_TOKEN: ${{ secrets.SITE_DISPATCH_TOKEN }}
+        run: |
+          version="${{ steps.version.outputs.version }}"
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::No SITE_DISPATCH_TOKEN secret: the site deploys at its next hourly run."
+            exit 0
+          fi
+          gh api repos/spec-studio-app/site/dispatches -f event_type=release \
+            -f "client_payload[product]=relay" -f "client_payload[version]=$version" \
+            || echo "::warning::The ping to spec-studio-app/site failed: the site deploys at its next hourly run."
