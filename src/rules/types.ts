@@ -317,9 +317,25 @@ export interface SpecMemo {
 
 /** One outside source of a spec, as the Mac mirrors it: a ticket, a thread, an artifact. */
 export interface ReferenceInfo {
-  title: string | null;
+  /** The shown title: the given title, or "host · last path part" of the link, as the app shows it. */
+  title: string;
   link: string;
   status: string | null;
+  description?: string;
+}
+
+/** The title that the app shows for a reference: the given title, or "host · last path part" of the link. */
+export function referenceTitle(title: string | null, link: string): string {
+  if (title) return title;
+  try {
+    const url = new URL(link.trim());
+    if (!url.hostname) return link;
+    const host = url.hostname.startsWith("www.") ? url.hostname.slice(4) : url.hostname;
+    const last = url.pathname.split("/").filter((part) => part.length > 0).at(-1);
+    return last ? `${host} · ${decodeURIComponent(last)}` : host;
+  } catch {
+    return link;
+  }
 }
 
 /** The references of a state, in order: each one with a link. Empty when it has none. */
@@ -328,11 +344,15 @@ export function referencesOf(state: Record<string, unknown> | null): ReferenceIn
   if (!Array.isArray(list)) return [];
   return list
     .filter((r): r is Record<string, unknown> => !!r && typeof r === "object" && typeof (r as { link?: unknown }).link === "string")
-    .map((r) => ({
-      title: typeof r.title === "string" && r.title.trim() ? r.title.trim() : null,
-      link: r.link as string,
-      status: typeof r.status === "string" && r.status.trim() ? r.status.trim() : null,
-    }));
+    .map((r) => {
+      const description = typeof r.description === "string" && r.description.trim() ? r.description.trim() : undefined;
+      return {
+        title: referenceTitle(typeof r.title === "string" && r.title.trim() ? r.title.trim() : null, r.link as string),
+        link: r.link as string,
+        status: typeof r.status === "string" && r.status.trim() ? r.status.trim() : null,
+        ...(description ? { description } : {}),
+      };
+    });
 }
 
 /** The pause of a spec, from the `paused` field of its state. */

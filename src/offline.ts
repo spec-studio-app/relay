@@ -46,8 +46,11 @@ function pausedSummary(state: Record<string, unknown> | null): string {
 function referencesPart(state: Record<string, unknown> | null): string[] {
   const references = referencesOf(state);
   if (references.length === 0) return [];
-  const lines = references.map((r) => `- ${r.title ?? r.link}${r.status ? ` (${r.status})` : ""}: ${r.link}`);
-  return [`## References\n\n${lines.join("\n")}`];
+  // The same text as the app's read_spec.
+  const lines = references.map(
+    (r) => `- ${r.title}${r.status ? ` (${r.status})` : ""}: ${r.link}${r.description ? `\n  ${r.description}` : ""}`,
+  );
+  return [`## References\n\nThe outside sources of the spec. Change them with set_reference.\n\n${lines.join("\n")}`];
 }
 
 export class OfflineTools implements OfflineReader {

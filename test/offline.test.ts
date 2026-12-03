@@ -714,7 +714,7 @@ test("references R4.S4: offline list_specs and read_spec show the mirrored refer
   try {
     const references = [
       { id: "1", title: "DEX ingest artifact", link: "https://claude.ai/artifact/KPMzkM9TWkVuZLNMqofLdY", status: "source", addedAt: "a" },
-      { id: "2", link: "https://github.com/vendgogh/platform/pull/318", addedAt: "b" },
+      { id: "2", link: "https://github.com/vendgogh/platform/pull/318", description: "The ingest PR", addedAt: "b" },
     ];
     await h.mirror.sync(specAddress(REPO, "dex"), { line: 1, event: { kind: "note" }, state: show("dex", { references }), turn: null });
     await h.mirror.sync(specAddress(REPO, "plain"), { line: 1, event: { kind: "note" }, state: show("plain"), turn: null });
@@ -726,14 +726,22 @@ test("references R4.S4: offline list_specs and read_spec show the mirrored refer
       const dex = specs.find((s: any) => s.slug === "dex");
       assert.deepEqual(dex.references, [
         { title: "DEX ingest artifact", link: "https://claude.ai/artifact/KPMzkM9TWkVuZLNMqofLdY", status: "source" },
-        { title: null, link: "https://github.com/vendgogh/platform/pull/318", status: null },
+        { title: "github.com · 318", link: "https://github.com/vendgogh/platform/pull/318", status: null, description: "The ingest PR" },
       ]);
       assert.equal(specs.find((s: any) => s.slug === "plain").references, undefined);
       return true;
     });
 
     const read = await callTool(t.base, accessToken, "read_spec", { repo: REPO, slug: "dex" });
-    assert.match(read.content[0].text, /## References\n\n- DEX ingest artifact \(source\): https:\/\/claude\.ai\/artifact\/KPMzkM9TWkVuZLNMqofLdY\n- https:\/\/github\.com\/vendgogh\/platform\/pull\/318: https:\/\/github\.com/);
+    // The same text as the app's read_spec: the shown title of a reference with no title, and the description.
+    assert.ok(
+      read.content[0].text.includes(
+        "## References\n\nThe outside sources of the spec. Change them with set_reference.\n\n" +
+          "- DEX ingest artifact (source): https://claude.ai/artifact/KPMzkM9TWkVuZLNMqofLdY\n" +
+          "- github.com · 318: https://github.com/vendgogh/platform/pull/318\n  The ingest PR",
+      ),
+      read.content[0].text,
+    );
     const plain = await callTool(t.base, accessToken, "read_spec", { repo: REPO, slug: "plain" });
     assert.ok(!/## References/.test(plain.content[0].text));
 
