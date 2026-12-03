@@ -20,6 +20,8 @@ import {
   UNKNOWN_SET_REFERENCE_PREFIX,
   UPDATE_FOR_COLLECTIONS_TEXT,
   UPDATE_FOR_REFERENCES_TEXT,
+  REFERENCES_NOT_ADDED_TEXT,
+  referencesDropped,
 } from "./tools.js";
 import { consoleLogger, type Logger } from "./log.js";
 import type { AgentBackend } from "./backend.js";
@@ -377,6 +379,10 @@ function buildMcpServer(hub: AgentHub, log: Logger, offline?: OfflineReader, loc
         // An older Spec Studio has no set_reference: say what to do.
         if (tool.name === "set_reference" && result.text.startsWith(UNKNOWN_SET_REFERENCE_PREFIX)) {
           result = { ...result, text: UPDATE_FOR_REFERENCES_TEXT };
+        }
+        // An older Spec Studio makes the spec and drops the references with no word: say so.
+        if (tool.name === "make_spec" && referencesDropped(args ?? {}, result)) {
+          result = { ...result, text: `${result.text.trimEnd()}\n${REFERENCES_NOT_ADDED_TEXT}` };
         }
         log({ event: "tool_call", tool: tool.name, ok: result.ok, offline: fromMirror || undefined, ms: Date.now() - start });
         const notice = await mismatchNotice(hub, offline);

@@ -250,7 +250,7 @@ test("collections R11.S5: list_collections against an older agent gives the upda
   }
 });
 
-test("references R4.S5: set_reference against an older agent gives the update text; make_spec passes the references", async () => {
+test("references R4.S5: an older agent gives the update text for set_reference and for make_spec with references", async () => {
   const t = await startRelay();
   try {
     const agent = await connectAgent(t.base);
@@ -263,10 +263,24 @@ test("references R4.S5: set_reference against an older agent gives the update te
     const fresh = await callTool(t.base, accessToken, "set_reference", { repo: "/r", slug: "s", reference: "VEN-412", status: "done" });
     assert.equal(fresh.isError, undefined);
     assert.deepEqual(agent.received.at(-1)?.arguments, { repo: "/r", slug: "s", reference: "VEN-412", status: "done" });
+    // An older app makes the spec and ignores the references: the relay says to update.
     agent.answer = () => ({ ok: true, text: "Made the spec t: T" });
     const refs = [{ title: "DEX ingest artifact", link: "https://claude.ai/artifact/KPMzkM9TWkVuZLNMqofLdY", status: "source" }];
-    await callTool(t.base, accessToken, "make_spec", { repo: "/r", title: "T", brief: "B", references: refs });
+    const dropped = await callTool(t.base, accessToken, "make_spec", { repo: "/r", title: "T", brief: "B", references: refs });
     assert.deepEqual(agent.received.at(-1)?.arguments, { repo: "/r", title: "T", brief: "B", references: refs });
+    assert.equal(dropped.isError, undefined);
+    assert.equal(
+      dropped.content[0].text,
+      "Made the spec t: T\nThe references were not added: Spec Studio on the Mac does not know references. Update Spec Studio on the Mac to set references.",
+    );
+    // A newer app names each reference: the answer stays as it is.
+    agent.answer = () => ({ ok: true, text: "Made the spec t: T\nAdded reference DEX ingest artifact.\n" });
+    const added = await callTool(t.base, accessToken, "make_spec", { repo: "/r", title: "T", brief: "B", references: refs });
+    assert.equal(added.content[0].text, "Made the spec t: T\nAdded reference DEX ingest artifact.\n");
+    // With no references, an older app's answer stays as it is.
+    agent.answer = () => ({ ok: true, text: "Made the spec t: T" });
+    const plain = await callTool(t.base, accessToken, "make_spec", { repo: "/r", title: "T", brief: "B" });
+    assert.equal(plain.content[0].text, "Made the spec t: T");
     await agent.close();
   } finally {
     await t.close();

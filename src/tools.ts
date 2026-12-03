@@ -193,6 +193,18 @@ export const UPDATE_FOR_COLLECTIONS_TEXT = "Update Spec Studio on the Mac to lis
 /** The start of the answer of an older agent that does not know set_reference. */
 export const UNKNOWN_SET_REFERENCE_PREFIX = 'The tool "set_reference" does not exist';
 export const UPDATE_FOR_REFERENCES_TEXT = "Update Spec Studio on the Mac to set references.";
+export const REFERENCES_NOT_ADDED_TEXT =
+  "The references were not added: Spec Studio on the Mac does not know references. Update Spec Studio on the Mac to set references.";
+
+/**
+ * True when make_spec had references and the answer does not name one: an older Spec Studio
+ * ignores the argument. A newer one answers "Added reference …" or "The reference … was not added".
+ */
+export function referencesDropped(args: Record<string, unknown>, result: { ok: boolean; text: string }): boolean {
+  const references = args.references;
+  if (!Array.isArray(references) || references.length === 0 || !result.ok) return false;
+  return !result.text.includes("Added reference") && !result.text.includes("The reference ");
+}
 
 export const TOOL_NAMES = TOOLS.map((tool) => tool.name);
 
