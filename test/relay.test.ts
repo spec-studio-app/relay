@@ -14,7 +14,8 @@ import {
   sleep,
   startRelay,
 } from "./helpers.js";
-import { LOCAL_TOOLS, TOOLS } from "../src/tools.js";
+import { LOCAL_TOOLS, TOOLS, referencesDropped } from "../src/tools.js";
+import { referenceTitle } from "../src/rules/types.js";
 import { redirectAllowed } from "../src/oauth.js";
 import type { AgentBackend } from "../src/backend.js";
 import { connect, type Socket } from "node:net";
@@ -180,7 +181,7 @@ test("R1-R4 happy path: a real OAuth flow, then a tool call routed to the agent"
     const list = await mcpRequest(t.base, accessToken, "tools/list");
     assert.deepEqual(
       list.message?.result.tools.map((tool: { name: string }) => tool.name),
-      ["list_repos", "list_specs", "list_collections", "read_spec", "make_spec", "start_spec"],
+      ["list_repos", "list_specs", "list_collections", "read_spec", "make_spec", "start_spec", "set_reference"],
     );
 
     const args = { repo: "/Users/me/code/app", title: "Dark mode", brief: "Add a dark mode.", start: true };
@@ -248,6 +249,63 @@ test("collections R11.S5: list_collections against an older agent gives the upda
   } finally {
     await t.close();
   }
+});
+
+test("references R4.S5: an older agent gives the update text for set_reference and for make_spec with references", async () => {
+  const t = await startRelay();
+  try {
+    const agent = await connectAgent(t.base);
+    agent.answer = () => ({ ok: false, text: 'The tool "set_reference" does not exist. The tools are: list_repos.' });
+    const { accessToken } = await signIn(t.base);
+    const old = await callTool(t.base, accessToken, "set_reference", { repo: "/r", slug: "s", reference: "VEN-412", status: "done" });
+    assert.equal(old.isError, true);
+    assert.equal(old.content[0].text, "Update Spec Studio on the Mac to set references.");
+    agent.answer = () => ({ ok: true, text: "Reference VEN-412: in progress → done" });
+    const fresh = await callTool(t.base, accessToken, "set_reference", { repo: "/r", slug: "s", reference: "VEN-412", status: "done" });
+    assert.equal(fresh.isError, undefined);
+    assert.deepEqual(agent.received.at(-1)?.arguments, { repo: "/r", slug: "s", reference: "VEN-412", status: "done" });
+    // An older app makes the spec and ignores the references: the relay says to update.
+    agent.answer = () => ({ ok: true, text: "Made the spec t: T" });
+    const refs = [{ title: "DEX ingest artifact", link: "https://claude.ai/artifact/KPMzkM9TWkVuZLNMqofLdY", status: "source" }];
+    const dropped = await callTool(t.base, accessToken, "make_spec", { repo: "/r", title: "T", brief: "B", references: refs });
+    assert.deepEqual(agent.received.at(-1)?.arguments, { repo: "/r", title: "T", brief: "B", references: refs });
+    assert.equal(dropped.isError, undefined);
+    assert.equal(
+      dropped.content[0].text,
+      "Made the spec t: T\nThe references were not added: Spec Studio on the Mac does not know references. Update Spec Studio on the Mac to set references.",
+    );
+    // A newer app names each reference: the answer stays as it is.
+    agent.answer = () => ({ ok: true, text: "Made the spec t: T\nAdded reference DEX ingest artifact.\n" });
+    const added = await callTool(t.base, accessToken, "make_spec", { repo: "/r", title: "T", brief: "B", references: refs });
+    assert.equal(added.content[0].text, "Made the spec t: T\nAdded reference DEX ingest artifact.\n");
+    // With no references, an older app's answer stays as it is.
+    agent.answer = () => ({ ok: true, text: "Made the spec t: T" });
+    const plain = await callTool(t.base, accessToken, "make_spec", { repo: "/r", title: "T", brief: "B" });
+    assert.equal(plain.content[0].text, "Made the spec t: T");
+    await agent.close();
+  } finally {
+    await t.close();
+  }
+});
+
+test("references R4.S5: a spec title with the words of the reference lines does not hide an older app", () => {
+  const refs = { references: [{ link: "https://linear.app/x/VEN-1" }] };
+  // An older app: only the spec title holds the words.
+  assert.equal(referencesDropped(refs, { ok: true, text: "Made the spec t: Added reference cleanup\n" }), true);
+  assert.equal(referencesDropped(refs, { ok: true, text: "Made the spec t: The reference page\n" }), true);
+  // A newer app: a line starts with them.
+  assert.equal(referencesDropped(refs, { ok: true, text: "Made the spec t: T\nAdded reference VEN-1.\n" }), false);
+  assert.equal(referencesDropped(refs, { ok: true, text: "Made the spec t: T\nThe reference VEN-1 was not added: x\n" }), false);
+  assert.equal(referencesDropped({}, { ok: true, text: "Made the spec t: T" }), false);
+});
+
+test("references R1.S5: the shown title of a reference with no title is the app's", () => {
+  assert.equal(referenceTitle(null, "https://github.com/vendgogh/platform/pull/318"), "github.com · 318");
+  assert.equal(referenceTitle(null, "https://www.example.com"), "example.com");
+  // The app keeps the letter case of the host, and drops only a lowercase "www.".
+  assert.equal(referenceTitle(null, "https://WWW.Example.com/Dex%20Guide"), "WWW.Example.com · Dex Guide");
+  assert.equal(referenceTitle(null, "https://user@Linear.app:8080/x/VEN-1?q=1"), "Linear.app · VEN-1");
+  assert.equal(referenceTitle("VEN-412", "https://linear.app/x"), "VEN-412");
 });
 
 test("collections: the tool schemas have the optional area and collection arguments", () => {
