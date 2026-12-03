@@ -203,7 +203,10 @@ export const REFERENCES_NOT_ADDED_TEXT =
 export function referencesDropped(args: Record<string, unknown>, result: { ok: boolean; text: string }): boolean {
   const references = args.references;
   if (!Array.isArray(references) || references.length === 0 || !result.ok) return false;
-  return !result.text.includes("Added reference") && !result.text.includes("The reference ");
+  // Only the start of a line: the first line repeats the spec title, which can hold the same words.
+  return !result.text
+    .split("\n")
+    .some((line) => line.startsWith("Added reference ") || line.startsWith("The reference "));
 }
 
 export const TOOL_NAMES = TOOLS.map((tool) => tool.name);
