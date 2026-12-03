@@ -14,7 +14,8 @@ import {
   sleep,
   startRelay,
 } from "./helpers.js";
-import { LOCAL_TOOLS, TOOLS } from "../src/tools.js";
+import { LOCAL_TOOLS, TOOLS, referencesDropped } from "../src/tools.js";
+import { referenceTitle } from "../src/rules/types.js";
 import { redirectAllowed } from "../src/oauth.js";
 import type { AgentBackend } from "../src/backend.js";
 import { connect, type Socket } from "node:net";
@@ -285,6 +286,26 @@ test("references R4.S5: an older agent gives the update text for set_reference a
   } finally {
     await t.close();
   }
+});
+
+test("references R4.S5: a spec title with the words of the reference lines does not hide an older app", () => {
+  const refs = { references: [{ link: "https://linear.app/x/VEN-1" }] };
+  // An older app: only the spec title holds the words.
+  assert.equal(referencesDropped(refs, { ok: true, text: "Made the spec t: Added reference cleanup\n" }), true);
+  assert.equal(referencesDropped(refs, { ok: true, text: "Made the spec t: The reference page\n" }), true);
+  // A newer app: a line starts with them.
+  assert.equal(referencesDropped(refs, { ok: true, text: "Made the spec t: T\nAdded reference VEN-1.\n" }), false);
+  assert.equal(referencesDropped(refs, { ok: true, text: "Made the spec t: T\nThe reference VEN-1 was not added: x\n" }), false);
+  assert.equal(referencesDropped({}, { ok: true, text: "Made the spec t: T" }), false);
+});
+
+test("references R1.S5: the shown title of a reference with no title is the app's", () => {
+  assert.equal(referenceTitle(null, "https://github.com/vendgogh/platform/pull/318"), "github.com · 318");
+  assert.equal(referenceTitle(null, "https://www.example.com"), "example.com");
+  // The app keeps the letter case of the host, and drops only a lowercase "www.".
+  assert.equal(referenceTitle(null, "https://WWW.Example.com/Dex%20Guide"), "WWW.Example.com · Dex Guide");
+  assert.equal(referenceTitle(null, "https://user@Linear.app:8080/x/VEN-1?q=1"), "Linear.app · VEN-1");
+  assert.equal(referenceTitle("VEN-412", "https://linear.app/x"), "VEN-412");
 });
 
 test("collections: the tool schemas have the optional area and collection arguments", () => {

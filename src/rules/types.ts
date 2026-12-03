@@ -329,8 +329,10 @@ export function referenceTitle(title: string | null, link: string): string {
   if (title) return title;
   try {
     const url = new URL(link.trim());
-    if (!url.hostname) return link;
-    const host = url.hostname.startsWith("www.") ? url.hostname.slice(4) : url.hostname;
+    // The host as the link writes it: the app keeps its letter case, and URL lowercases it.
+    const written = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/?#]*@)?([^:/?#]*)/i.exec(link.trim())?.[1] ?? "";
+    if (!written) return link;
+    const host = written.startsWith("www.") ? written.slice(4) : written;
     const last = url.pathname.split("/").filter((part) => part.length > 0).at(-1);
     return last ? `${host} · ${decodeURIComponent(last)}` : host;
   } catch {
