@@ -6,7 +6,8 @@ import { eventually, harness, startTestServer } from "./storeHarness.js";
 import { AGENT_SECRET, callTool, connectAgent, mcpRequest, signIn } from "./helpers.js";
 import { repoKeyOf, specAddress } from "../src/store/address.js";
 import { BENCH_ARCHIVED_REFUSAL, BENCH_ARCHIVED_TEXT, BENCH_GONE_TEXT, BENCH_OFF_TEXT, SCOPE_BENCH_GONE_TEXT, type BenchKind } from "../src/rules/types.js";
-import { NO_SCOPE_BENCHES_TEXT } from "../src/messages.js";
+import { BENCH_NOW_CHAT_TEXT, NO_CHATS_TEXT, NO_SCOPE_BENCHES_TEXT } from "../src/messages.js";
+import { LOCAL_TOOLS } from "../src/tools.js";
 
 let env: TestWorkflowEnvironment;
 before(async () => {
@@ -356,7 +357,7 @@ test("a desks frame that leaves out an archived repo marks its desk archived, an
     assert.equal(byName.content[0].text, BENCH_ARCHIVED_REFUSAL);
     // A gone desk keeps its own text.
     const toGone = await callTool(t.base, accessToken, "send_message", { repo: gone, text: "Hello" });
-    assert.equal(toGone.content[0].text, BENCH_GONE_TEXT);
+    assert.equal(toGone.content[0].text, `${BENCH_GONE_TEXT} ${BENCH_NOW_CHAT_TEXT}`);
 
     // Offline: the same refusal.
     await agent.close();
@@ -859,7 +860,7 @@ test("view-benches R1.S3: send_message with a bench name queues a bench message 
     // No bench has the name: the refusal points to list_benches.
     const unknown = await callTool(t.base, accessToken, "send_message", { bench: "Nope", text: "x" });
     assert.equal(unknown.isError, true);
-    assert.match(unknown.content[0].text, /no view, area or Workspace bench with the name "Nope"\. Call list_benches/);
+    assert.match(unknown.content[0].text, /no chat or bench with the name "Nope"\. Call list_chats for the chats, or list_benches/);
   } finally {
     await t.close();
     await h.close();
@@ -960,4 +961,172 @@ test("view-benches R1: upload_attachment with a bench name stores the file in th
     await t.close();
     await h.close();
   }
+});
+
+// ---- chats (chats-replace-benches R12, R14) ----
+
+test("chats-replace-benches R12: list_chats lists each chat with title, state, touched and address, and list_benches keeps the old kinds", async () => {
+  const h = await harness(env);
+  const t = await h.relay();
+  try {
+    const { accessToken } = await signIn(t.base);
+    const none = await callTool(t.base, accessToken, "list_chats", {});
+    assert.equal(none.isError, undefined, none.content[0].text);
+    assert.equal(none.content[0].text, NO_CHATS_TEXT);
+    await h.benches.report(scopeOf("chat-aaa111", "Fix the icon", "chat", 2, { open: true, turn: { turn: "working", needsYou: false } }));
+    await h.benches.report({ ...scopeOf("chat-bbb222", "Ask about tests", "chat", 1), scope: { name: "Ask about tests", kind: "chat", reach: 1, touched: ["spec-studio", "plugin-json"] } });
+    await h.benches.report(scopeOf("view-old1", "Plaza", "view", 1));
+    const listed = await eventually(async () => {
+      const result = await callTool(t.base, accessToken, "list_chats", {});
+      return result.content[0].text.startsWith("{") && JSON.parse(result.content[0].text).chats.length === 2 ? JSON.parse(result.content[0].text) : null;
+    });
+    assert.deepEqual(
+      listed.chats.map((c: any) => [c.chat, c.title, c.touched, c.open, c.turn, c.canMessage]),
+      [
+        ["chat-bbb222", "Ask about tests", ["spec-studio", "plugin-json"], false, null, true],
+        ["chat-aaa111", "Fix the icon", [], true, { turn: "working", needsYou: false }, true],
+      ],
+    );
+    // list_benches still lists the old kinds only.
+    const old = JSON.parse((await callTool(t.base, accessToken, "list_benches", {})).content[0].text);
+    assert.deepEqual(old.benches.map((b: any) => [b.bench, b.kind]), [["Plaza", "view"]]);
+  } finally {
+    await t.close();
+    await h.close();
+  }
+});
+
+test("chats-replace-benches R12: send_message with chat reaches the chat key by address or title, and bench stays an alias", async () => {
+  const h = await harness(env);
+  const t = await h.relay();
+  const CHAT = { repoKey: "chat-3f2a9c1e" };
+  try {
+    await h.benches.report(scopeOf(CHAT.repoKey, "Fix the icon", "chat", 1));
+    const { accessToken } = await signIn(t.base);
+    const byTitle = json(await callTool(t.base, accessToken, "send_message", { chat: "fix the icon", text: "Status?" }));
+    assert.equal(byTitle.seq, 1);
+    const byAddress = json(await callTool(t.base, accessToken, "send_message", { chat: CHAT.repoKey, text: "And now?" }));
+    assert.equal(byAddress.seq, 2);
+    const byAlias = json(await callTool(t.base, accessToken, "send_message", { bench: "Fix the icon", text: "Alias" }));
+    assert.equal(byAlias.seq, 3);
+    const state = await h.benches.get(CHAT);
+    assert.deepEqual(state?.mac.messages.map((m) => [m.text, m.bench]), [["Status?", CHAT], ["And now?", CHAT], ["Alias", CHAT]]);
+    const unknown = await callTool(t.base, accessToken, "send_message", { chat: "Nope", text: "x" });
+    assert.equal(unknown.isError, true);
+    assert.match(unknown.content[0].text, /no chat with the title or address "Nope"\. Call list_chats/);
+  } finally {
+    await t.close();
+    await h.close();
+  }
+});
+
+test("chats-replace-benches review T10: two chats with one title are refused with each address, and the address reaches one chat", async () => {
+  const h = await harness(env);
+  const t = await h.relay();
+  try {
+    await h.benches.report(scopeOf("chat-aaa111", "New chat", "chat", 1));
+    await h.benches.report(scopeOf("chat-bbb222", "New chat", "chat", 1));
+    const { accessToken } = await signIn(t.base);
+    const both = await eventually(async () => {
+      const r = await callTool(t.base, accessToken, "send_message", { chat: "New chat", text: "Hi" });
+      return /More than one/.test(r.content[0].text) ? r : null;
+    });
+    assert.equal(both.isError, true);
+    assert.equal(
+      both.content[0].text,
+      'More than one chat has the title "New chat": "New chat" (chat-aaa111), "New chat" (chat-bbb222). Give the address, for example chat-aaa111.',
+    );
+    const one = json(await callTool(t.base, accessToken, "send_message", { chat: "chat-bbb222", text: "Hi" }));
+    assert.equal(one.seq, 1);
+    assert.equal((await h.benches.get({ repoKey: "chat-bbb222" }))?.mac.messages.length, 1);
+    assert.equal((await h.benches.get({ repoKey: "chat-aaa111" }))?.mac.messages.length ?? 0, 0);
+  } finally {
+    await t.close();
+    await h.close();
+  }
+});
+
+test("chats-replace-benches review T11: read_messages and send_message show each chat's address, so two chats with one title stay apart", async () => {
+  const h = await harness(env);
+  const t = await h.relay();
+  try {
+    await h.benches.report(scopeOf("chat-aaa111", "New chat", "chat", 1));
+    await h.benches.report(scopeOf("chat-bbb222", "New chat", "chat", 1));
+    await h.benches.sync({ repoKey: "chat-aaa111" }, [{ line: 1, event: { t: "2026-11-30T10:00:00Z", kind: "message", id: "a1", text: "From A" } }]);
+    await h.benches.sync({ repoKey: "chat-bbb222" }, [{ line: 1, event: { t: "2026-11-30T10:01:00Z", kind: "message", id: "b1", text: "From B" } }]);
+    await eventually(async () => (await h.benches.list({ pendingForCoordinator: true })).length === 2);
+    const { accessToken } = await signIn(t.base);
+    const all = json(await callTool(t.base, accessToken, "read_messages", {}));
+    assert.deepEqual(
+      [...all.benches].sort((a: any, b: any) => a.chat.localeCompare(b.chat)),
+      [
+        { name: "New chat", kind: "chat", chat: "chat-aaa111", cursor: 1 },
+        { name: "New chat", kind: "chat", chat: "chat-bbb222", cursor: 1 },
+      ],
+    );
+    assert.deepEqual(all.messages.map((m: any) => [m.text, m.name, m.chat]), [
+      ["From A", "New chat", "chat-aaa111"],
+      ["From B", "New chat", "chat-bbb222"],
+    ]);
+    const one = json(await callTool(t.base, accessToken, "read_messages", { chat: "chat-bbb222" }));
+    assert.deepEqual(one.bench, { name: "New chat", kind: "chat", chat: "chat-bbb222" });
+    assert.deepEqual(one.messages.map((m: any) => [m.text, m.chat]), [["From B", "chat-bbb222"]]);
+    const sent = json(await callTool(t.base, accessToken, "send_message", { chat: "chat-bbb222", text: "Reply" }));
+    assert.deepEqual(sent.bench, { name: "New chat", kind: "chat", chat: "chat-bbb222" });
+  } finally {
+    await t.close();
+    await h.close();
+  }
+});
+
+test("chats-replace-benches review T12: the bench alias with an unknown chat title points to list_chats", async () => {
+  const h = await harness(env);
+  const t = await h.relay();
+  try {
+    await h.benches.report(scopeOf("chat-aaa111", "Fix the icon", "chat", 1));
+    const { accessToken } = await signIn(t.base);
+    for (const tool of ["send_message", "read_messages"]) {
+      const r = await callTool(t.base, accessToken, tool, { bench: "Fix the icn", text: "x" });
+      assert.equal(r.isError, true);
+      assert.match(r.content[0].text, /no chat or bench with the name "Fix the icn"\. Call list_chats for the chats/);
+    }
+  } finally {
+    await t.close();
+    await h.close();
+  }
+});
+
+test("chats-replace-benches review T13: the answers of the chat path say chat, not bench", async () => {
+  const h = await harness(env);
+  const t = await h.relay();
+  try {
+    await h.benches.report(scopeOf("chat-aaa111", "Fix the icon", "chat", 1));
+    const { accessToken } = await signIn(t.base);
+    const sent = await eventually(async () => {
+      const r = await callTool(t.base, accessToken, "send_message", { chat: "Fix the icon", text: "Status?" });
+      return r.isError ? null : json(r);
+    });
+    assert.match(sent.note, /^The message is queued for the chat Fix the icon \(chat-aaa111\)\./);
+    assert.doesNotMatch(sent.note, /bench/);
+    const both = await callTool(t.base, accessToken, "send_message", { chat: "Fix the icon", repo: "/x", text: "x" });
+    assert.equal(both.content[0].text, "Give the chat or the repo, not both. A chat takes no slug.");
+    const attach = await callTool(t.base, accessToken, "send_message", { chat: "Fix the icon", text: "x", attachments: ["nope"] });
+    assert.equal(attach.isError, true);
+    assert.doesNotMatch(attach.content[0].text, /bench/);
+  } finally {
+    await t.close();
+    await h.close();
+  }
+});
+
+test("chats-replace-benches review T15: the message tools tell Claude AI to message a chat, and the bench of a repo is only for an older app", () => {
+  for (const name of ["send_message", "read_messages", "upload_attachment"]) {
+    const tool = LOCAL_TOOLS.find((t) => t.name === name)!;
+    assert.doesNotMatch(tool.description, /Give only the repo for the bench of the repo|or only the repo for the bench of the repo/, name);
+    assert.match(tool.description, /chat argument/, name);
+    for (const sentence of tool.description.split(/(?<=\.) /).filter((x) => /bench of (a|the|that) repo/.test(x))) {
+      assert.match(sentence, /older Spec Studio/, `${name}: ${sentence}`);
+    }
+  }
+  assert.match(LOCAL_TOOLS.find((t) => t.name === "send_message")!.description, /list_chats/);
 });

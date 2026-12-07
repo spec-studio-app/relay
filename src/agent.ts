@@ -51,6 +51,10 @@
 //   agent -> relay: {"type":"bench-sync","bench":{...},"lines":[{"line":<n>,"event":{...}}]}
 //   relay -> agent: {"type":"bench-synced","bench":{...},"line":<n>,"error"?}
 //   agent -> relay: upload-url with "bench" in place of "spec".
+// Chats (a chat replaces the bench; the wire version stays 3). The welcome also
+// says "chats": true. An app that sees it sends entries like
+//   {"repoKey":"chat-<id>","name":<title>,"kind":"chat","reach":[...],"touched":["repo",...]?,"open","turn","canMessage"}
+// "touched" is optional. A chat key is a scope key, like view-<id>. Older kinds still parse.
 // Scope benches (the app's specs/view-benches; the wire version stays 3): a
 // view, area or Workspace bench is a bench with no repo. The welcome also says
 // "scopeBenches": true when the relay has a bench store; an agent sends scope
@@ -592,7 +596,7 @@ export class AgentHub {
       version,
       relayVersion: this.options.relayVersion ?? RELAY_VERSION,
       wires: [...SUPPORTED_WIRES],
-      ...(backend.benches ? { benches: true, scopeBenches: true } : {}),
+      ...(backend.benches ? { benches: true, scopeBenches: true, chats: true } : {}),
       ...(this.storeOf(backend) ? { store: this.storeOf(backend) } : {}),
     });
     const repos = Array.isArray(m.repos) ? m.repos.filter((r): r is string => typeof r === "string") : [];
@@ -1277,8 +1281,14 @@ export function parseBenchReports(value: unknown): BenchReport[] | null {
       const { reach } = item;
       if (typeof item.name !== "string" || item.name.length === 0) return null;
       const name = cutName(item.name, MAX_BENCH_NAME);
-      if (item.kind !== kind || typeof reach !== "number" || !Number.isInteger(reach) || reach < 0) return null;
-      out.push({ repoKey: bench.repoKey, scope: { name, kind, reach }, open: item.open, turn: parseTurn(item.turn), canMessage: item.canMessage, reason });
+      // A chat sends its reach as a list of repos; an older kind sends a count.
+      const reachCount = Array.isArray(reach) ? reach.length : reach;
+      if (item.kind !== kind || typeof reachCount !== "number" || !Number.isInteger(reachCount) || reachCount < 0) return null;
+      // touched: the repos that a chat touched. Optional (an older app sends none); a bad list is dropped, not refused.
+      const touched = Array.isArray(item.touched)
+        ? item.touched.filter((t): t is string => typeof t === "string" && t.length > 0).slice(0, 200).map((t) => cutName(t, MAX_BENCH_NAME))
+        : undefined;
+      out.push({ repoKey: bench.repoKey, scope: { name, kind, reach: reachCount, ...(touched ? { touched } : {}) }, open: item.open, turn: parseTurn(item.turn), canMessage: item.canMessage, reason });
       continue;
     }
     if (!bench.repo) return null;

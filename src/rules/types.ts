@@ -439,13 +439,15 @@ export interface BenchAddress {
 }
 
 /** The kind of a scope bench. */
-export type BenchKind = "view" | "area" | "workspace";
+export type BenchKind = "chat" | "view" | "area" | "workspace";
 
 /** What the Mac reports about a scope bench: its name, its kind and the number of repos in its reach. */
 export interface BenchScope {
   name: string;
   kind: BenchKind;
   reach: number;
+  /** The repo names that a chat touched (a chat only; an older app sends none). */
+  touched?: string[];
 }
 
 /** A message of a bench: `bench` in place of `spec`, and no stage. */

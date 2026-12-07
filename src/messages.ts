@@ -1,4 +1,4 @@
-// The tools send_message, read_messages, upload_attachment and list_benches.
+// The tools send_message, read_messages, upload_attachment, list_chats and list_benches.
 // They use the spec store and the bench store, with the Mac online or offline.
 // A repo with a slug means the spec; a repo with no slug means the repo's
 // bench; a bench name means a view, area or Workspace bench (a scope bench).
@@ -46,8 +46,15 @@ export const ARCHIVED_REPO_TEXT = BENCH_ARCHIVED_TEXT;
 
 /** The refusal text of a bench: an archived bench says how to message it again. */
 function benchRefusal(reason: string): string {
-  return reason === BENCH_ARCHIVED_TEXT ? BENCH_ARCHIVED_REFUSAL : reason;
+  if (reason === BENCH_ARCHIVED_TEXT) return BENCH_ARCHIVED_REFUSAL;
+  // A current app sends no bench of a repo: the bench became a chat.
+  if (reason === BENCH_GONE_TEXT) return `${reason} ${BENCH_NOW_CHAT_TEXT}`;
+  return reason;
 }
+
+/** The note after the gone text of a repo bench: a current Spec Studio has chats in place of the bench of a repo. */
+export const BENCH_NOW_CHAT_TEXT =
+  "A current Spec Studio has chats in place of the bench of a repo. Call list_chats and give the chat argument.";
 
 /** The tool's text when the relay has no bench for the repo. */
 export function noBenchText(repo: string): string {
@@ -62,9 +69,25 @@ export const OLD_APP_BENCH_TEXT =
 export const NO_SCOPE_BENCHES_TEXT =
   "The Mac reported no view, area or Workspace bench. An older Spec Studio reports none.";
 
-/** The tool's text when no scope bench has the name. */
+/** The answer of list_chats when the Mac reported no chat. */
+export const NO_CHATS_TEXT = "The Mac reported no chat. An older Spec Studio reports none.";
+
+/** The tool's text when no chat has the name or the address. */
+export function noChatText(name: string): string {
+  return `The Mac reported no chat with the title or address "${name}". Call list_chats for the chats.`;
+}
+
+/** The chat argument of send_message, read_messages and upload_attachment: the address or the title. `bench` is the old alias. */
+function chatArg(args: Record<string, unknown>): string | undefined {
+  return str(args.chat) ?? str(args.bench);
+}
+
+/**
+ * The tool's text when the old bench argument finds no entry. The argument is
+ * an alias of chat, so the text points to list_chats first: list_benches shows no chat.
+ */
 export function noScopeBenchText(name: string): string {
-  return `The Mac reported no view, area or Workspace bench with the name "${name}". Call list_benches for the names of the benches.`;
+  return `The Mac reported no chat or bench with the name "${name}". Call list_chats for the chats, or list_benches for the benches of an older Spec Studio.`;
 }
 
 /** A scope bench as a refusal names it: "<kind> <name>". */
@@ -78,7 +101,7 @@ function nameKey(name: string): string {
 }
 
 /** The order of the kinds in list_benches. */
-const KIND_ORDER = { workspace: 0, area: 1, view: 2 } as const;
+const KIND_ORDER = { workspace: 0, area: 1, view: 2, chat: 3 } as const;
 
 /** The last part of a repo path: its name. */
 function repoName(path: string): string {
@@ -86,17 +109,23 @@ function repoName(path: string): string {
   return parts[parts.length - 1] ?? path;
 }
 
+/** A scope bench as an answer names it: its name and kind, and for a chat its address, which tells two chats with one title apart. */
+function scopeShown(scope: BenchScope, repoKey: string): { name: string; kind: string; chat?: string } {
+  return { name: scope.name, kind: scope.kind, ...(scope.kind === "chat" ? { chat: repoKey } : {}) };
+}
+
 /**
  * A bench message as read_messages shows it: its repo and "bench": true in
- * place of the spec. A message of a scope bench has its name and kind in place of the repo.
+ * place of the spec. A message of a scope bench has its name and kind (and a
+ * chat its address) in place of the repo.
  */
-function shownBench(message: BenchMessage, repo: string | undefined, scope?: BenchScope) {
+function shownBench(message: BenchMessage, repo: string | undefined, scope?: BenchScope, repoKey?: string) {
   return {
     seq: message.seq,
     id: message.id,
     from: message.from,
     bench: true as const,
-    ...(scope ? { name: scope.name, kind: scope.kind } : { repo: repo ?? message.bench.repo ?? null }),
+    ...(scope ? scopeShown(scope, repoKey ?? message.bench.repoKey) : { repo: repo ?? message.bench.repo ?? null }),
     text: message.text,
     ...(message.replyTo ? { replyTo: message.replyTo } : {}),
     ...(message.attachments ? { attachments: message.attachments } : {}),
@@ -143,6 +172,7 @@ export class MessageTools {
       if (tool === "send_message") return await this.send(args);
       if (tool === "read_messages") return await this.read(args);
       if (tool === "upload_attachment") return await this.upload(args);
+      if (tool === "list_chats") return await this.listChats();
       if (tool === "list_benches") return await this.listBenches();
       return { ok: false, text: `The relay has no tool ${tool}.` };
     } catch (error) {
@@ -157,8 +187,9 @@ export class MessageTools {
       }
       if (error instanceof BenchRefusedError) return { ok: false, text: benchRefusal(error.message) };
       if (error instanceof BenchNotFoundError) {
-        const name = str(args.bench);
-        return { ok: false, text: name ? noScopeBenchText(name) : await this.noBench(str(args.repo) ?? "") };
+        const name = chatArg(args);
+        const missing = str(args.chat) ? noChatText(name!) : name ? noScopeBenchText(name) : "";
+        return { ok: false, text: missing || (await this.noBench(str(args.repo) ?? "")) };
       }
       if (error instanceof StoreUnavailableError) return { ok: false, text: error.message };
       if (error instanceof StoreRefusedError) return { ok: false, text: `The relay's store refused the call: ${error.message}` };
@@ -232,34 +263,75 @@ export class MessageTools {
    * The scope bench with this name (no case), or "<kind> <name>". Two matches
    * are a refusal that names each bench; no match is the tool's error text.
    */
-  private async findScopeBench(name: string): Promise<{ state: BenchState; scope: BenchScope } | string> {
+  private async findScopeBench(name: string, chat = false): Promise<{ state: BenchState; scope: BenchScope } | string> {
+    const noMatch = chat ? noChatText(name) : noScopeBenchText(name);
     const want = nameKey(name);
-    const matches = (await this.scopeBenches()).filter(
-      (d) => nameKey(d.scope.name) === want || nameKey(scopeLabel(d.scope)) === want,
-    );
+    const listed = await this.scopeBenches();
+    // An address always finds its one entry, even when a title is the same text.
+    const byAddress = listed.filter((d) => d.repoKey.toLowerCase() === want);
+    const matches =
+      byAddress.length > 0
+        ? byAddress
+        : listed.filter((d) => nameKey(d.scope.name) === want || nameKey(scopeLabel(d.scope)) === want);
     if (matches.length > 1) {
+      // Chats often have the same title ("New chat"): only the address tells them apart.
+      if (matches.some((d) => d.scope.kind === "chat")) {
+        const each = matches
+          .map((d) => (d.scope.kind === "chat" ? `"${d.scope.name}" (${d.repoKey})` : `"${scopeLabel(d.scope)}"`))
+          .sort();
+        const first = matches.find((d) => d.scope.kind === "chat")!.repoKey;
+        throw new BenchRefusedError(
+          `More than one chat has the title "${name}": ${each.join(", ")}. Give the address, for example ${first}.`,
+        );
+      }
       const names = matches.map((d) => `"${scopeLabel(d.scope)}"`).sort();
       throw new BenchRefusedError(
         `More than one bench has the name "${name}": ${names.join(", ")}. Give the kind and the name, for example ${names[0]}.`,
       );
     }
-    if (matches.length === 0) return noScopeBenchText(name);
+    if (matches.length === 0) return noMatch;
     const state = await this.o.benches!.get({ repoKey: matches[0].repoKey });
-    if (!state) return noScopeBenchText(name);
+    if (!state) return noMatch;
     return { state, scope: state.scope ?? matches[0].scope };
   }
 
   /** The check of a bench argument: no repo and no slug with it, and a relay with benches. Null when it is valid. */
   private benchArgText(args: Record<string, unknown>): string | null {
-    if (str(args.repo) || str(args.slug)) return "Give the bench or the repo, not both. A bench takes no slug.";
+    if (str(args.repo) || str(args.slug)) {
+      return str(args.chat)
+        ? "Give the chat or the repo, not both. A chat takes no slug."
+        : "Give the bench or the repo, not both. A bench takes no slug.";
+    }
     if (!this.o.benches) return "The relay keeps no benches.";
     return null;
   }
 
-  /** list_benches: the view, area and Workspace benches that the Mac reported. */
+  /** list_chats: the chats that the Mac reported, each with its title, state, touched repos and address. */
+  private async listChats(): Promise<ToolText> {
+    if (!this.o.benches) return { ok: false, text: "The relay keeps no chats." };
+    const chats = (await this.scopeBenches())
+      .filter((d) => d.scope.kind === "chat")
+      .map((d) => ({
+        chat: d.repoKey,
+        title: d.scope.name,
+        touched: d.scope.touched ?? [],
+        reach: d.scope.reach,
+        open: d.memo.open,
+        turn: d.memo.turn,
+        canMessage: d.memo.canMessage,
+        ...(d.memo.canMessage ? {} : { reason: d.memo.reason }),
+        stateAt: d.memo.stateAt,
+      }))
+      .sort((a, b) => a.title.localeCompare(b.title) || a.chat.localeCompare(b.chat));
+    if (chats.length === 0) return { ok: true, text: NO_CHATS_TEXT };
+    return { ok: true, text: JSON.stringify({ chats }, null, 2) };
+  }
+
+  /** list_benches: the view, area and Workspace entries of an older app (an alias of list_chats for old kinds). */
   private async listBenches(): Promise<ToolText> {
     if (!this.o.benches) return { ok: false, text: "The relay keeps no benches." };
     const benches = (await this.scopeBenches())
+      .filter((d) => d.scope.kind !== "chat")
       .map((d) => ({
         bench: d.scope.name,
         kind: d.scope.kind,
@@ -292,11 +364,11 @@ export class MessageTools {
     const repo = str(args.repo);
     const slug = str(args.slug);
     const text = str(args.text);
-    const name = str(args.bench);
+    const name = chatArg(args);
     if (name) {
       const refused = this.benchArgText(args);
       if (refused) return { ok: false, text: refused };
-      if (!text) return { ok: false, text: "Give the bench and the text." };
+      if (!text) return { ok: false, text: `Give the ${str(args.chat) ? "chat" : "bench"} and the text.` };
       return this.sendToScopeBench(name, text, args);
     }
     if (!slug && this.o.benches) {
@@ -398,12 +470,12 @@ export class MessageTools {
 
   /** send_message with a bench name: the message goes to that view, area or Workspace bench. */
   private async sendToScopeBench(name: string, text: string, args: Record<string, unknown>): Promise<ToolText> {
-    const found = await this.findScopeBench(name);
+    const found = await this.findScopeBench(name, !!str(args.chat));
     if (typeof found === "string") return { ok: false, text: found };
     const { state, scope } = found;
     if (!state.canMessage) throw new BenchRefusedError(state.reason);
     const bench: BenchAddress = { repoKey: state.bench.repoKey };
-    const attachments = await this.attachmentsOf(args, { ...bench, bench: true }, "bench");
+    const attachments = await this.attachmentsOf(args, { ...bench, bench: true }, scope.kind === "chat" ? "chat" : "bench");
     if (typeof attachments === "string") return { ok: false, text: attachments };
     const { seq, message } = await this.o.benches!.send(bench, {
       text,
@@ -411,35 +483,35 @@ export class MessageTools {
       ...(attachments.length > 0 ? { attachments } : {}),
     });
     const pushed = this.o.pushBench?.(bench, message) ?? false;
-    const label = `the ${scope.kind} bench ${scope.name}`;
+    const label = scope.kind === "chat" ? `the chat ${scope.name} (${bench.repoKey})` : `the ${scope.kind} bench ${scope.name}`;
     const note = pushed
       ? `The message is queued for ${label}.`
       : `The message is queued for ${label}. It waits for the Mac, and the Mac takes it after it connects.`;
     return {
       ok: true,
-      text: JSON.stringify({ seq, id: message.id, bench: { name: scope.name, kind: scope.kind }, createdAt: message.createdAt, note }),
+      text: JSON.stringify({ seq, id: message.id, bench: scopeShown(scope, state.bench.repoKey), createdAt: message.createdAt, note }),
     };
   }
 
   /** read_messages with a bench name: the messages of that bench after the cursor. */
   private async readScopeBench(name: string, args: Record<string, unknown>): Promise<ToolText> {
-    const found = await this.findScopeBench(name);
+    const found = await this.findScopeBench(name, !!str(args.chat));
     if (typeof found === "string") return { ok: false, text: found };
     const { state, scope } = found;
     const after = typeof args.after === "number" ? args.after : undefined;
     const result = await this.o.benches!.read({ repoKey: state.bench.repoKey }, after, this.waitMs);
-    const messages = await this.withUrls(result.messages.map((m) => shownBench(m, undefined, scope)));
+    const messages = await this.withUrls(result.messages.map((m) => shownBench(m, undefined, scope, state.bench.repoKey)));
     const cursor = messages.length > 0 ? messages[messages.length - 1].seq : (after ?? 0);
     return {
       ok: true,
-      text: JSON.stringify({ bench: { name: scope.name, kind: scope.kind }, stateAt: result.stateAt, cursor, messages }, null, 2),
+      text: JSON.stringify({ bench: scopeShown(scope, state.bench.repoKey), stateAt: result.stateAt, cursor, messages }, null, 2),
     };
   }
 
   private async read(args: Record<string, unknown>): Promise<ToolText> {
     const repo = str(args.repo);
     const slug = str(args.slug);
-    const name = str(args.bench);
+    const name = chatArg(args);
     if (name) {
       const refused = this.benchArgText(args);
       if (refused) return { ok: false, text: refused };
@@ -504,7 +576,7 @@ export class MessageTools {
     const contentType = str(args.contentType);
     // Wrapped base64 (for example 76-character lines) is valid: drop the whitespace first.
     const base64 = str(args.base64)?.replace(/\s+/g, "");
-    const name = str(args.bench);
+    const name = chatArg(args);
     if (name) {
       const refused = this.benchArgText(args);
       if (refused) return { ok: false, text: refused };
@@ -514,7 +586,7 @@ export class MessageTools {
       return {
         ok: false,
         text: name
-          ? "Give the bench, the filename, the contentType and the base64 contents."
+          ? `Give the ${str(args.chat) ? "chat" : "bench"}, the filename, the contentType and the base64 contents.`
           : toBench
             ? "Give the repo, the filename, the contentType and the base64 contents."
             : "Give the repo, the slug, the filename, the contentType and the base64 contents.",
@@ -532,7 +604,7 @@ export class MessageTools {
     if (body.length > max) return { ok: false, text: `The file is ${body.length} bytes. ${limitText(max)}` };
     let owner: AttachmentOwner;
     if (name) {
-      const found = await this.findScopeBench(name);
+      const found = await this.findScopeBench(name, !!str(args.chat));
       if (typeof found === "string") return { ok: false, text: found };
       owner = { repoKey: found.state.bench.repoKey, bench: true };
     } else if (slug) {
@@ -562,7 +634,7 @@ export class MessageTools {
       const specs: Array<
         { repo: string | null; slug: string; stage: string; cursor: number } & ReturnType<typeof freshness>
       > = [];
-      const benches: Array<{ repo: string | null; cursor: number } | { name: string; kind: string; cursor: number }> = [];
+      const benches: Array<{ repo: string | null; cursor: number } | { name: string; kind: string; chat?: string; cursor: number }> = [];
       const messages: Array<ReturnType<typeof shown> | ReturnType<typeof shownBench>> = [];
       for (const item of listed) {
         const result = await this.o.specs.read(item, undefined, 0, true).catch(() => null);
@@ -585,8 +657,8 @@ export class MessageTools {
           // A scope bench shows its name and kind in place of the repo.
           const scope = scopeKindOf(item.repoKey) ? item.memo.scope : undefined;
           if (scope) {
-            messages.push(...result.messages.map((m) => shownBench(m, undefined, scope)));
-            benches.push({ name: scope.name, kind: scope.kind, cursor });
+            messages.push(...result.messages.map((m) => shownBench(m, undefined, scope, item.repoKey)));
+            benches.push({ ...scopeShown(scope, item.repoKey), cursor });
             continue;
           }
           const path = item.memo.repo ?? undefined;

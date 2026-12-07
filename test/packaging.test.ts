@@ -312,3 +312,15 @@ test("relay-plugins-only R3.S1: the built-in stores are gone, and only src/hando
   walk(join(root, "src"));
   assert.deepEqual(offenders, []);
 });
+
+test("chats-replace-benches review T14: the README documents list_chats, the chat argument, chat- keys and the chats welcome flag", () => {
+  const readme = readFileSync(`${root}README.md`, "utf8");
+  assert.match(readme, /^\| `list_chats` \|/m);
+  assert.match(readme, /^### Messages to a chat$/m);
+  assert.match(readme, /`chat: "<address or title>"`/);
+  assert.match(readme, /`chat-<id>`/);
+  assert.match(readme, /"chats": true/);
+  assert.match(readme, /"kind":"chat"/);
+  // The tool table sends Claude AI to chats, not to the old bench argument first.
+  assert.doesNotMatch(readme, /With `bench` \(a name from `list_benches`\)/);
+});

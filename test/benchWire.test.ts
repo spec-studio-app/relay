@@ -202,3 +202,37 @@ test("view-benches R1: a scope bench in the benches frame saves, takes bench mes
     await h.close();
   }
 });
+
+test("chats-replace-benches R12: the welcome has chats, a chat entry with touched saves, and an old entry without touched still parses", async () => {
+  const h = await harness(env);
+  const t = await h.relay();
+  try {
+    await h.startConfig();
+    const CHAT = { repoKey: "chat-9a8b7c6d" };
+    const OLD = { repoKey: "chat-0ld0ld01" };
+    const chat = { ...CHAT, name: "Fix the icon", kind: "chat", reach: ["spec-studio", "plugin-json"], touched: ["spec-studio", "plugin-json"], open: true, turn: { turn: "working", needsYou: false }, canMessage: true };
+    const noTouched = { ...OLD, name: "Old style", kind: "chat", reach: 2, open: false, turn: null, canMessage: true, reason: null };
+    const view = { repoKey: "view-3f2a9c1e", name: "Plaza", kind: "view", reach: 1, open: false, turn: null, canMessage: true, reason: null };
+    const agent = await connectAgent(t.base, AGENT_SECRET, HELLO);
+    const welcome = await agent.next("welcome");
+    assert.equal(welcome.chats, true);
+    assert.equal(welcome.benches, true);
+    assert.equal(welcome.scopeBenches, true);
+    assert.equal(welcome.version, 3);
+    agent.send({ type: "benches", benches: [entry(), chat, noTouched, view] });
+    const saved = await eventually(async () => {
+      const s = await h.benches.get(CHAT);
+      return s?.scope ? s : null;
+    });
+    assert.deepEqual(saved.scope, { name: "Fix the icon", kind: "chat", reach: 2, touched: ["spec-studio", "plugin-json"] });
+    assert.deepEqual(saved.bench, CHAT);
+    const old = await eventually(async () => (await h.benches.get(OLD))?.scope ?? null);
+    assert.deepEqual(old, { name: "Old style", kind: "chat", reach: 2 });
+    // An older view entry still parses.
+    assert.deepEqual((await eventually(async () => (await h.benches.get({ repoKey: view.repoKey }))?.scope ?? null)), { name: "Plaza", kind: "view", reach: 1 });
+    await agent.close();
+  } finally {
+    await t.close();
+    await h.close();
+  }
+});
