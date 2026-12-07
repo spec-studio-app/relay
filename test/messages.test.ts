@@ -859,7 +859,7 @@ test("view-benches R1.S3: send_message with a bench name queues a bench message 
     // No bench has the name: the refusal points to list_benches.
     const unknown = await callTool(t.base, accessToken, "send_message", { bench: "Nope", text: "x" });
     assert.equal(unknown.isError, true);
-    assert.match(unknown.content[0].text, /no view, area or Workspace bench with the name "Nope"\. Call list_benches/);
+    assert.match(unknown.content[0].text, /no chat or bench with the name "Nope"\. Call list_chats for the chats, or list_benches/);
   } finally {
     await t.close();
     await h.close();
@@ -1072,6 +1072,23 @@ test("chats-replace-benches review T11: read_messages and send_message show each
     assert.deepEqual(one.messages.map((m: any) => [m.text, m.chat]), [["From B", "chat-bbb222"]]);
     const sent = json(await callTool(t.base, accessToken, "send_message", { chat: "chat-bbb222", text: "Reply" }));
     assert.deepEqual(sent.bench, { name: "New chat", kind: "chat", chat: "chat-bbb222" });
+  } finally {
+    await t.close();
+    await h.close();
+  }
+});
+
+test("chats-replace-benches review T12: the bench alias with an unknown chat title points to list_chats", async () => {
+  const h = await harness(env);
+  const t = await h.relay();
+  try {
+    await h.benches.report(scopeOf("chat-aaa111", "Fix the icon", "chat", 1));
+    const { accessToken } = await signIn(t.base);
+    for (const tool of ["send_message", "read_messages"]) {
+      const r = await callTool(t.base, accessToken, tool, { bench: "Fix the icn", text: "x" });
+      assert.equal(r.isError, true);
+      assert.match(r.content[0].text, /no chat or bench with the name "Fix the icn"\. Call list_chats for the chats/);
+    }
   } finally {
     await t.close();
     await h.close();

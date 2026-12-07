@@ -75,9 +75,12 @@ function chatArg(args: Record<string, unknown>): string | undefined {
   return str(args.chat) ?? str(args.bench);
 }
 
-/** The tool's text when no scope bench has the name. */
+/**
+ * The tool's text when the old bench argument finds no entry. The argument is
+ * an alias of chat, so the text points to list_chats first: list_benches shows no chat.
+ */
 export function noScopeBenchText(name: string): string {
-  return `The Mac reported no view, area or Workspace bench with the name "${name}". Call list_benches for the names of the benches.`;
+  return `The Mac reported no chat or bench with the name "${name}". Call list_chats for the chats, or list_benches for the benches of an older Spec Studio.`;
 }
 
 /** A scope bench as a refusal names it: "<kind> <name>". */
