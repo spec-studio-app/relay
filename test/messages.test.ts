@@ -1094,3 +1094,26 @@ test("chats-replace-benches review T12: the bench alias with an unknown chat tit
     await h.close();
   }
 });
+
+test("chats-replace-benches review T13: the answers of the chat path say chat, not bench", async () => {
+  const h = await harness(env);
+  const t = await h.relay();
+  try {
+    await h.benches.report(scopeOf("chat-aaa111", "Fix the icon", "chat", 1));
+    const { accessToken } = await signIn(t.base);
+    const sent = await eventually(async () => {
+      const r = await callTool(t.base, accessToken, "send_message", { chat: "Fix the icon", text: "Status?" });
+      return r.isError ? null : json(r);
+    });
+    assert.match(sent.note, /^The message is queued for the chat Fix the icon \(chat-aaa111\)\./);
+    assert.doesNotMatch(sent.note, /bench/);
+    const both = await callTool(t.base, accessToken, "send_message", { chat: "Fix the icon", repo: "/x", text: "x" });
+    assert.equal(both.content[0].text, "Give the chat or the repo, not both. A chat takes no slug.");
+    const attach = await callTool(t.base, accessToken, "send_message", { chat: "Fix the icon", text: "x", attachments: ["nope"] });
+    assert.equal(attach.isError, true);
+    assert.doesNotMatch(attach.content[0].text, /bench/);
+  } finally {
+    await t.close();
+    await h.close();
+  }
+});

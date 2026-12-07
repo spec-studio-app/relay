@@ -290,7 +290,11 @@ export class MessageTools {
 
   /** The check of a bench argument: no repo and no slug with it, and a relay with benches. Null when it is valid. */
   private benchArgText(args: Record<string, unknown>): string | null {
-    if (str(args.repo) || str(args.slug)) return "Give the bench or the repo, not both. A bench takes no slug.";
+    if (str(args.repo) || str(args.slug)) {
+      return str(args.chat)
+        ? "Give the chat or the repo, not both. A chat takes no slug."
+        : "Give the bench or the repo, not both. A bench takes no slug.";
+    }
     if (!this.o.benches) return "The relay keeps no benches.";
     return null;
   }
@@ -357,7 +361,7 @@ export class MessageTools {
     if (name) {
       const refused = this.benchArgText(args);
       if (refused) return { ok: false, text: refused };
-      if (!text) return { ok: false, text: "Give the bench and the text." };
+      if (!text) return { ok: false, text: `Give the ${str(args.chat) ? "chat" : "bench"} and the text.` };
       return this.sendToScopeBench(name, text, args);
     }
     if (!slug && this.o.benches) {
@@ -464,7 +468,7 @@ export class MessageTools {
     const { state, scope } = found;
     if (!state.canMessage) throw new BenchRefusedError(state.reason);
     const bench: BenchAddress = { repoKey: state.bench.repoKey };
-    const attachments = await this.attachmentsOf(args, { ...bench, bench: true }, "bench");
+    const attachments = await this.attachmentsOf(args, { ...bench, bench: true }, scope.kind === "chat" ? "chat" : "bench");
     if (typeof attachments === "string") return { ok: false, text: attachments };
     const { seq, message } = await this.o.benches!.send(bench, {
       text,
@@ -472,7 +476,7 @@ export class MessageTools {
       ...(attachments.length > 0 ? { attachments } : {}),
     });
     const pushed = this.o.pushBench?.(bench, message) ?? false;
-    const label = `the ${scope.kind} bench ${scope.name}`;
+    const label = scope.kind === "chat" ? `the chat ${scope.name} (${bench.repoKey})` : `the ${scope.kind} bench ${scope.name}`;
     const note = pushed
       ? `The message is queued for ${label}.`
       : `The message is queued for ${label}. It waits for the Mac, and the Mac takes it after it connects.`;
@@ -575,7 +579,7 @@ export class MessageTools {
       return {
         ok: false,
         text: name
-          ? "Give the bench, the filename, the contentType and the base64 contents."
+          ? `Give the ${str(args.chat) ? "chat" : "bench"}, the filename, the contentType and the base64 contents.`
           : toBench
             ? "Give the repo, the filename, the contentType and the base64 contents."
             : "Give the repo, the slug, the filename, the contentType and the base64 contents.",
