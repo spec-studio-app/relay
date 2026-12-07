@@ -69,7 +69,12 @@ function benchRef(s: BenchState): BenchAddress {
 /** The agent's state of the bench (one entry of a benches frame). Always a change: the time moves. */
 export function applyReport(s: BenchState, input: BenchReportInput): { result: { applied: boolean }; changed: boolean } {
   if (input.repo) s.bench.repo = input.repo;
-  if (input.scope) s.scope = { name: input.scope.name, kind: input.scope.kind, reach: input.scope.reach };
+  if (input.scope) s.scope = {
+      name: input.scope.name,
+      kind: input.scope.kind,
+      reach: input.scope.reach,
+      ...(input.scope.touched ? { touched: [...input.scope.touched] } : {}),
+    };
   s.open = input.open;
   s.turn = input.turn;
   s.canMessage = input.canMessage;

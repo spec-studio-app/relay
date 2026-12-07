@@ -13,15 +13,16 @@ export function specAddress(repo: string, slug: string): SpecAddress {
 }
 
 /**
- * The key of a bench that is not a repo bench (a scope bench): `view-<id>`,
- * `area-<id>` or `workspace`. It has no slash, so no spec key can be it, and
+ * The key of a bench that is not a repo bench (a scope bench): `chat-<id>`,
+ * `view-<id>`, `area-<id>` or `workspace`. It has no slash, so no spec key can be it, and
  * no 12-hex repo key can be it.
  */
-export const SCOPE_KEY = /^(?:(?:view|area)-[A-Za-z0-9-]{1,64}|workspace)$/;
+export const SCOPE_KEY = /^(?:(?:chat|view|area)-[A-Za-z0-9-]{1,64}|workspace)$/;
 
 /** The kind of a scope key, or null when the key is not a scope key. */
 export function scopeKindOf(key: string): BenchKind | null {
   if (!SCOPE_KEY.test(key)) return null;
   if (key === "workspace") return "workspace";
+  if (key.startsWith("chat-")) return "chat";
   return key.startsWith("view-") ? "view" : "area";
 }
