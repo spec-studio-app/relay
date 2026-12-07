@@ -1018,3 +1018,29 @@ test("chats-replace-benches R12: send_message with chat reaches the chat key by 
     await h.close();
   }
 });
+
+test("chats-replace-benches review T10: two chats with one title are refused with each address, and the address reaches one chat", async () => {
+  const h = await harness(env);
+  const t = await h.relay();
+  try {
+    await h.benches.report(scopeOf("chat-aaa111", "New chat", "chat", 1));
+    await h.benches.report(scopeOf("chat-bbb222", "New chat", "chat", 1));
+    const { accessToken } = await signIn(t.base);
+    const both = await eventually(async () => {
+      const r = await callTool(t.base, accessToken, "send_message", { chat: "New chat", text: "Hi" });
+      return /More than one/.test(r.content[0].text) ? r : null;
+    });
+    assert.equal(both.isError, true);
+    assert.equal(
+      both.content[0].text,
+      'More than one chat has the title "New chat": "New chat" (chat-aaa111), "New chat" (chat-bbb222). Give the address, for example chat-aaa111.',
+    );
+    const one = json(await callTool(t.base, accessToken, "send_message", { chat: "chat-bbb222", text: "Hi" }));
+    assert.equal(one.seq, 1);
+    assert.equal((await h.benches.get({ repoKey: "chat-bbb222" }))?.mac.messages.length, 1);
+    assert.equal((await h.benches.get({ repoKey: "chat-aaa111" }))?.mac.messages.length ?? 0, 0);
+  } finally {
+    await t.close();
+    await h.close();
+  }
+});

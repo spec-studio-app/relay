@@ -250,13 +250,27 @@ export class MessageTools {
   private async findScopeBench(name: string, chat = false): Promise<{ state: BenchState; scope: BenchScope } | string> {
     const noMatch = chat ? noChatText(name) : noScopeBenchText(name);
     const want = nameKey(name);
-    const matches = (await this.scopeBenches()).filter(
-      (d) => nameKey(d.scope.name) === want || nameKey(scopeLabel(d.scope)) === want || d.repoKey.toLowerCase() === want,
-    );
+    const listed = await this.scopeBenches();
+    // An address always finds its one entry, even when a title is the same text.
+    const byAddress = listed.filter((d) => d.repoKey.toLowerCase() === want);
+    const matches =
+      byAddress.length > 0
+        ? byAddress
+        : listed.filter((d) => nameKey(d.scope.name) === want || nameKey(scopeLabel(d.scope)) === want);
     if (matches.length > 1) {
+      // Chats often have the same title ("New chat"): only the address tells them apart.
+      if (matches.some((d) => d.scope.kind === "chat")) {
+        const each = matches
+          .map((d) => (d.scope.kind === "chat" ? `"${d.scope.name}" (${d.repoKey})` : `"${scopeLabel(d.scope)}"`))
+          .sort();
+        const first = matches.find((d) => d.scope.kind === "chat")!.repoKey;
+        throw new BenchRefusedError(
+          `More than one chat has the title "${name}": ${each.join(", ")}. Give the address, for example ${first}.`,
+        );
+      }
       const names = matches.map((d) => `"${scopeLabel(d.scope)}"`).sort();
       throw new BenchRefusedError(
-        `More than one ${chat ? "chat" : "bench"} has the name "${name}": ${names.join(", ")}. Give the kind and the name, for example ${names[0]}.`,
+        `More than one bench has the name "${name}": ${names.join(", ")}. Give the kind and the name, for example ${names[0]}.`,
       );
     }
     if (matches.length === 0) return noMatch;
