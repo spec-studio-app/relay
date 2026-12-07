@@ -99,17 +99,23 @@ function repoName(path: string): string {
   return parts[parts.length - 1] ?? path;
 }
 
+/** A scope bench as an answer names it: its name and kind, and for a chat its address, which tells two chats with one title apart. */
+function scopeShown(scope: BenchScope, repoKey: string): { name: string; kind: string; chat?: string } {
+  return { name: scope.name, kind: scope.kind, ...(scope.kind === "chat" ? { chat: repoKey } : {}) };
+}
+
 /**
  * A bench message as read_messages shows it: its repo and "bench": true in
- * place of the spec. A message of a scope bench has its name and kind in place of the repo.
+ * place of the spec. A message of a scope bench has its name and kind (and a
+ * chat its address) in place of the repo.
  */
-function shownBench(message: BenchMessage, repo: string | undefined, scope?: BenchScope) {
+function shownBench(message: BenchMessage, repo: string | undefined, scope?: BenchScope, repoKey?: string) {
   return {
     seq: message.seq,
     id: message.id,
     from: message.from,
     bench: true as const,
-    ...(scope ? { name: scope.name, kind: scope.kind } : { repo: repo ?? message.bench.repo ?? null }),
+    ...(scope ? scopeShown(scope, repoKey ?? message.bench.repoKey) : { repo: repo ?? message.bench.repo ?? null }),
     text: message.text,
     ...(message.replyTo ? { replyTo: message.replyTo } : {}),
     ...(message.attachments ? { attachments: message.attachments } : {}),
@@ -469,7 +475,7 @@ export class MessageTools {
       : `The message is queued for ${label}. It waits for the Mac, and the Mac takes it after it connects.`;
     return {
       ok: true,
-      text: JSON.stringify({ seq, id: message.id, bench: { name: scope.name, kind: scope.kind }, createdAt: message.createdAt, note }),
+      text: JSON.stringify({ seq, id: message.id, bench: scopeShown(scope, state.bench.repoKey), createdAt: message.createdAt, note }),
     };
   }
 
@@ -480,11 +486,11 @@ export class MessageTools {
     const { state, scope } = found;
     const after = typeof args.after === "number" ? args.after : undefined;
     const result = await this.o.benches!.read({ repoKey: state.bench.repoKey }, after, this.waitMs);
-    const messages = await this.withUrls(result.messages.map((m) => shownBench(m, undefined, scope)));
+    const messages = await this.withUrls(result.messages.map((m) => shownBench(m, undefined, scope, state.bench.repoKey)));
     const cursor = messages.length > 0 ? messages[messages.length - 1].seq : (after ?? 0);
     return {
       ok: true,
-      text: JSON.stringify({ bench: { name: scope.name, kind: scope.kind }, stateAt: result.stateAt, cursor, messages }, null, 2),
+      text: JSON.stringify({ bench: scopeShown(scope, state.bench.repoKey), stateAt: result.stateAt, cursor, messages }, null, 2),
     };
   }
 
@@ -614,7 +620,7 @@ export class MessageTools {
       const specs: Array<
         { repo: string | null; slug: string; stage: string; cursor: number } & ReturnType<typeof freshness>
       > = [];
-      const benches: Array<{ repo: string | null; cursor: number } | { name: string; kind: string; cursor: number }> = [];
+      const benches: Array<{ repo: string | null; cursor: number } | { name: string; kind: string; chat?: string; cursor: number }> = [];
       const messages: Array<ReturnType<typeof shown> | ReturnType<typeof shownBench>> = [];
       for (const item of listed) {
         const result = await this.o.specs.read(item, undefined, 0, true).catch(() => null);
@@ -637,8 +643,8 @@ export class MessageTools {
           // A scope bench shows its name and kind in place of the repo.
           const scope = scopeKindOf(item.repoKey) ? item.memo.scope : undefined;
           if (scope) {
-            messages.push(...result.messages.map((m) => shownBench(m, undefined, scope)));
-            benches.push({ name: scope.name, kind: scope.kind, cursor });
+            messages.push(...result.messages.map((m) => shownBench(m, undefined, scope, item.repoKey)));
+            benches.push({ ...scopeShown(scope, item.repoKey), cursor });
             continue;
           }
           const path = item.memo.repo ?? undefined;

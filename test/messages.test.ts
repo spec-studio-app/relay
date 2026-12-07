@@ -1044,3 +1044,36 @@ test("chats-replace-benches review T10: two chats with one title are refused wit
     await h.close();
   }
 });
+
+test("chats-replace-benches review T11: read_messages and send_message show each chat's address, so two chats with one title stay apart", async () => {
+  const h = await harness(env);
+  const t = await h.relay();
+  try {
+    await h.benches.report(scopeOf("chat-aaa111", "New chat", "chat", 1));
+    await h.benches.report(scopeOf("chat-bbb222", "New chat", "chat", 1));
+    await h.benches.sync({ repoKey: "chat-aaa111" }, [{ line: 1, event: { t: "2026-11-30T10:00:00Z", kind: "message", id: "a1", text: "From A" } }]);
+    await h.benches.sync({ repoKey: "chat-bbb222" }, [{ line: 1, event: { t: "2026-11-30T10:01:00Z", kind: "message", id: "b1", text: "From B" } }]);
+    await eventually(async () => (await h.benches.list({ pendingForCoordinator: true })).length === 2);
+    const { accessToken } = await signIn(t.base);
+    const all = json(await callTool(t.base, accessToken, "read_messages", {}));
+    assert.deepEqual(
+      [...all.benches].sort((a: any, b: any) => a.chat.localeCompare(b.chat)),
+      [
+        { name: "New chat", kind: "chat", chat: "chat-aaa111", cursor: 1 },
+        { name: "New chat", kind: "chat", chat: "chat-bbb222", cursor: 1 },
+      ],
+    );
+    assert.deepEqual(all.messages.map((m: any) => [m.text, m.name, m.chat]), [
+      ["From A", "New chat", "chat-aaa111"],
+      ["From B", "New chat", "chat-bbb222"],
+    ]);
+    const one = json(await callTool(t.base, accessToken, "read_messages", { chat: "chat-bbb222" }));
+    assert.deepEqual(one.bench, { name: "New chat", kind: "chat", chat: "chat-bbb222" });
+    assert.deepEqual(one.messages.map((m: any) => [m.text, m.chat]), [["From B", "chat-bbb222"]]);
+    const sent = json(await callTool(t.base, accessToken, "send_message", { chat: "chat-bbb222", text: "Reply" }));
+    assert.deepEqual(sent.bench, { name: "New chat", kind: "chat", chat: "chat-bbb222" });
+  } finally {
+    await t.close();
+    await h.close();
+  }
+});
