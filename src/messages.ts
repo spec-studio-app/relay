@@ -46,8 +46,15 @@ export const ARCHIVED_REPO_TEXT = BENCH_ARCHIVED_TEXT;
 
 /** The refusal text of a bench: an archived bench says how to message it again. */
 function benchRefusal(reason: string): string {
-  return reason === BENCH_ARCHIVED_TEXT ? BENCH_ARCHIVED_REFUSAL : reason;
+  if (reason === BENCH_ARCHIVED_TEXT) return BENCH_ARCHIVED_REFUSAL;
+  // A current app sends no bench of a repo: the bench became a chat.
+  if (reason === BENCH_GONE_TEXT) return `${reason} ${BENCH_NOW_CHAT_TEXT}`;
+  return reason;
 }
+
+/** The note after the gone text of a repo bench: a current Spec Studio has chats in place of the bench of a repo. */
+export const BENCH_NOW_CHAT_TEXT =
+  "A current Spec Studio has chats in place of the bench of a repo. Call list_chats and give the chat argument.";
 
 /** The tool's text when the relay has no bench for the repo. */
 export function noBenchText(repo: string): string {

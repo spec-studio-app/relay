@@ -29,12 +29,12 @@ const reference = z.object({
   status: z.string().max(100).optional().describe("The status of the source, as free text, for example source or in progress."),
 });
 
-/** The slug of the tools that also go to a bench: no slug means the bench of the repo. */
+/** The slug of the tools that also go to a chat. No slug with only a repo means the bench of the repo of an older app. */
 const specOrBench = z
   .string()
   .min(1)
   .optional()
-  .describe("The slug of the spec. Use a slug that list_specs gives. Give no slug for the bench of the repo.");
+  .describe("The slug of the spec. Use a slug that list_specs gives. Give no slug with a chat.");
 
 /** The old bench argument: the alias of chat, also for the view, area and Workspace entries of an older app. */
 const bench = z
@@ -232,14 +232,15 @@ export const LOCAL_TOOLS: ToolDefinition[] = [
     title: "Send a message to a spec or a chat",
     description:
       "Send a message to the session of a spec, or to a chat. " +
-      "Give the repo and the slug for a spec. Give only the repo for the bench of the repo. " +
+      "Give the repo and the slug for a spec. " +
       "A chat is a session with no spec. " +
       "Give the address or the title of a chat as the chat argument. list_chats gives them. " +
       "A chat needs no switch in Settings. " +
       "The bench argument is an old name of the chat argument. " +
       "The relay keeps the message until the Mac takes it. " +
       "Spec Studio then types the message into the terminal at a safe point. " +
-      "The user must let Claude AI message the bench of a repo in Spec Studio, Settings, Remote Relay (an older Spec Studio). " +
+      "An older Spec Studio had a bench for each repo in place of chats: give only the repo for it. " +
+      "The user must let Claude AI message that bench in Settings, Remote Relay. " +
       "The result gives the sequence number of the message at once, also when the Mac is offline. " +
       "A message does not answer a question or a permission prompt of the session. " +
       "A paused spec keeps the message in its inbox until the user resumes the spec. The result then says that the spec is paused. " +
@@ -264,13 +265,13 @@ export const LOCAL_TOOLS: ToolDefinition[] = [
     description:
       "Read the messages that the sessions of specs and the chats sent with studio message. " +
       "With a repo and a slug, the result gives the messages of that spec after the cursor, with the stage of the spec. " +
-      "With only a repo, the result gives the messages of the bench of that repo after the cursor. " +
       "With a chat argument, the result gives the messages of that chat after the cursor. " +
+      "With only a repo, the result gives the messages of the bench of that repo of an older Spec Studio. " +
       "Keep the cursor of the result and give it as after in the next call. " +
       "With no repo, no slug and no chat, the result gives the unread messages of all specs and all chats. " +
-      "A message from the bench of a repo shows its repo and bench true. " +
       "A message from a chat shows bench true, its title as name, its kind, and its address as chat. " +
       "Give that address to answer the chat. " +
+      "A message from the bench of a repo of an older Spec Studio shows its repo and bench true. " +
       "A message from the user is the user's answer in the terminal of the spec, which Spec Studio copied. " +
       "For a spec, the result also gives its latest status change (stage, status, note and time) and its turn. " +
       "When the spec changed after the last message, the result says so in stale: then use read_spec. " +
@@ -278,7 +279,7 @@ export const LOCAL_TOOLS: ToolDefinition[] = [
     inputSchema: {
       repo: repo
         .optional()
-        .describe("The path of the repo on the Mac. Give it with the slug for a spec, or alone for the bench of the repo."),
+        .describe("The path of the repo on the Mac. Give it with the slug for a spec. Give no repo with a chat."),
       slug: specOrBench,
       chat,
       bench,
@@ -295,8 +296,8 @@ export const LOCAL_TOOLS: ToolDefinition[] = [
     title: "Upload an attachment",
     description:
       "Upload a file for a message to a spec or to a chat. Give the contents as base64. " +
-      "Give the repo and the slug for a spec, or only the repo for the bench of the repo. " +
-      "Give the chat argument for a chat. " +
+      "Give the repo and the slug for a spec. " +
+      "Give the chat argument for a chat. list_chats gives the chats. " +
       "The result gives the object key of the file. Give the object key in the attachments of send_message. " +
       "The relay refuses a file above its size limit, and the result gives the limit. " +
       "Attachments of a message for Claude AI show a link that works for 15 minutes.",

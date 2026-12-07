@@ -6,7 +6,8 @@ import { eventually, harness, startTestServer } from "./storeHarness.js";
 import { AGENT_SECRET, callTool, connectAgent, mcpRequest, signIn } from "./helpers.js";
 import { repoKeyOf, specAddress } from "../src/store/address.js";
 import { BENCH_ARCHIVED_REFUSAL, BENCH_ARCHIVED_TEXT, BENCH_GONE_TEXT, BENCH_OFF_TEXT, SCOPE_BENCH_GONE_TEXT, type BenchKind } from "../src/rules/types.js";
-import { NO_CHATS_TEXT, NO_SCOPE_BENCHES_TEXT } from "../src/messages.js";
+import { BENCH_NOW_CHAT_TEXT, NO_CHATS_TEXT, NO_SCOPE_BENCHES_TEXT } from "../src/messages.js";
+import { LOCAL_TOOLS } from "../src/tools.js";
 
 let env: TestWorkflowEnvironment;
 before(async () => {
@@ -356,7 +357,7 @@ test("a desks frame that leaves out an archived repo marks its desk archived, an
     assert.equal(byName.content[0].text, BENCH_ARCHIVED_REFUSAL);
     // A gone desk keeps its own text.
     const toGone = await callTool(t.base, accessToken, "send_message", { repo: gone, text: "Hello" });
-    assert.equal(toGone.content[0].text, BENCH_GONE_TEXT);
+    assert.equal(toGone.content[0].text, `${BENCH_GONE_TEXT} ${BENCH_NOW_CHAT_TEXT}`);
 
     // Offline: the same refusal.
     await agent.close();
@@ -1116,4 +1117,16 @@ test("chats-replace-benches review T13: the answers of the chat path say chat, n
     await t.close();
     await h.close();
   }
+});
+
+test("chats-replace-benches review T15: the message tools tell Claude AI to message a chat, and the bench of a repo is only for an older app", () => {
+  for (const name of ["send_message", "read_messages", "upload_attachment"]) {
+    const tool = LOCAL_TOOLS.find((t) => t.name === name)!;
+    assert.doesNotMatch(tool.description, /Give only the repo for the bench of the repo|or only the repo for the bench of the repo/, name);
+    assert.match(tool.description, /chat argument/, name);
+    for (const sentence of tool.description.split(/(?<=\.) /).filter((x) => /bench of (a|the|that) repo/.test(x))) {
+      assert.match(sentence, /older Spec Studio/, `${name}: ${sentence}`);
+    }
+  }
+  assert.match(LOCAL_TOOLS.find((t) => t.name === "send_message")!.description, /list_chats/);
 });
