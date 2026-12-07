@@ -6,7 +6,7 @@ import { eventually, harness, startTestServer } from "./storeHarness.js";
 import { AGENT_SECRET, callTool, connectAgent, mcpRequest, signIn } from "./helpers.js";
 import { repoKeyOf, specAddress } from "../src/store/address.js";
 import { BENCH_ARCHIVED_REFUSAL, BENCH_ARCHIVED_TEXT, BENCH_GONE_TEXT, BENCH_OFF_TEXT, SCOPE_BENCH_GONE_TEXT, type BenchKind } from "../src/rules/types.js";
-import { NO_SCOPE_BENCHES_TEXT } from "../src/messages.js";
+import { NO_CHATS_TEXT, NO_SCOPE_BENCHES_TEXT } from "../src/messages.js";
 
 let env: TestWorkflowEnvironment;
 before(async () => {
@@ -956,6 +956,63 @@ test("view-benches R1: upload_attachment with a bench name stores the file in th
     const both = await callTool(t.base, accessToken, "upload_attachment", { bench: "Plaza", repo: REPO, filename: "shot.png", contentType: "image/png", base64 });
     assert.equal(both.isError, true);
     assert.equal(both.content[0].text, "Give the bench or the repo, not both. A bench takes no slug.");
+  } finally {
+    await t.close();
+    await h.close();
+  }
+});
+
+// ---- chats (chats-replace-benches R12, R14) ----
+
+test("chats-replace-benches R12: list_chats lists each chat with title, state, touched and address, and list_benches keeps the old kinds", async () => {
+  const h = await harness(env);
+  const t = await h.relay();
+  try {
+    const { accessToken } = await signIn(t.base);
+    const none = await callTool(t.base, accessToken, "list_chats", {});
+    assert.equal(none.isError, undefined, none.content[0].text);
+    assert.equal(none.content[0].text, NO_CHATS_TEXT);
+    await h.benches.report(scopeOf("chat-aaa111", "Fix the icon", "chat", 2, { open: true, turn: { turn: "working", needsYou: false } }));
+    await h.benches.report({ ...scopeOf("chat-bbb222", "Ask about tests", "chat", 1), scope: { name: "Ask about tests", kind: "chat", reach: 1, touched: ["spec-studio", "plugin-json"] } });
+    await h.benches.report(scopeOf("view-old1", "Plaza", "view", 1));
+    const listed = await eventually(async () => {
+      const result = await callTool(t.base, accessToken, "list_chats", {});
+      return result.content[0].text.startsWith("{") && JSON.parse(result.content[0].text).chats.length === 2 ? JSON.parse(result.content[0].text) : null;
+    });
+    assert.deepEqual(
+      listed.chats.map((c: any) => [c.chat, c.title, c.touched, c.open, c.turn, c.canMessage]),
+      [
+        ["chat-bbb222", "Ask about tests", ["spec-studio", "plugin-json"], false, null, true],
+        ["chat-aaa111", "Fix the icon", [], true, { turn: "working", needsYou: false }, true],
+      ],
+    );
+    // list_benches still lists the old kinds only.
+    const old = JSON.parse((await callTool(t.base, accessToken, "list_benches", {})).content[0].text);
+    assert.deepEqual(old.benches.map((b: any) => [b.bench, b.kind]), [["Plaza", "view"]]);
+  } finally {
+    await t.close();
+    await h.close();
+  }
+});
+
+test("chats-replace-benches R12: send_message with chat reaches the chat key by address or title, and bench stays an alias", async () => {
+  const h = await harness(env);
+  const t = await h.relay();
+  const CHAT = { repoKey: "chat-3f2a9c1e" };
+  try {
+    await h.benches.report(scopeOf(CHAT.repoKey, "Fix the icon", "chat", 1));
+    const { accessToken } = await signIn(t.base);
+    const byTitle = json(await callTool(t.base, accessToken, "send_message", { chat: "fix the icon", text: "Status?" }));
+    assert.equal(byTitle.seq, 1);
+    const byAddress = json(await callTool(t.base, accessToken, "send_message", { chat: CHAT.repoKey, text: "And now?" }));
+    assert.equal(byAddress.seq, 2);
+    const byAlias = json(await callTool(t.base, accessToken, "send_message", { bench: "Fix the icon", text: "Alias" }));
+    assert.equal(byAlias.seq, 3);
+    const state = await h.benches.get(CHAT);
+    assert.deepEqual(state?.mac.messages.map((m) => [m.text, m.bench]), [["Status?", CHAT], ["And now?", CHAT], ["Alias", CHAT]]);
+    const unknown = await callTool(t.base, accessToken, "send_message", { chat: "Nope", text: "x" });
+    assert.equal(unknown.isError, true);
+    assert.match(unknown.content[0].text, /no chat with the title or address "Nope"\. Call list_chats/);
   } finally {
     await t.close();
     await h.close();
