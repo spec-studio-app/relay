@@ -12,7 +12,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { MAX_PHONES } from "../src/rules/phoneRules.js";
+import { Board } from "../src/phone/board.js";
+import { MAX_PHONES, initialPhone } from "../src/rules/phoneRules.js";
+import type { PhoneStore } from "../src/store/types.js";
 import { PluginError } from "../src/vendor/plugin-sdk/index.js";
 
 const skip = skipWithoutBundled();
@@ -194,6 +196,32 @@ test("R3: a message of the session that comes late has its place in the open thr
     await phone.next("row", (f) => f.row.unread === 1);
     await phone.close();
   });
+});
+
+test("R2.S3: two state changes during the load of the relay do not hide the unread messages", { skip }, async () => {
+  const h = await harness(null);
+  try {
+    const spec = specAddress(REPO, "s");
+    await h.mirror.sync(spec, { lines: [say(1, "one"), say(2, "two")], first: true, state: show("s"), turn: working });
+    // The load read the threads, and the changes come before it ends.
+    const store: PhoneStore = Object.create(h.store.phones, {
+      threads: {
+        value: async () => {
+          const threads = await h.store.phones.threads();
+          await h.mirror.refresh(spec, { state: show("s"), turn: working });
+          await h.mirror.refresh(spec, { state: show("s", { statusNote: "Step 2" }), turn: working });
+          return threads;
+        },
+      },
+    });
+    const board = new Board({ store, archivedRepos: async () => null, log: () => {} });
+    await board.ready();
+    const row = board.row(key("s"), initialPhone(h.deployId, { id: "p", name: "iPhone", pairedAt: "2026-12-20T09:00:00Z" }));
+    assert.deepEqual([row?.unread, row?.note], [2, "Step 2"]);
+    board.close();
+  } finally {
+    await h.close();
+  }
 });
 
 test("R3.S3: a read on the phone changes nothing for Claude AI", { skip }, async () => {

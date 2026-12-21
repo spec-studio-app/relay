@@ -122,9 +122,9 @@ export class Board {
       for (const l of this.listeners) l.all();
       return;
     }
-    // A thread that the load did not read yet has no seqs here: the load reads them.
     const old = this.entries.get(change.thread);
-    if (change.info !== undefined || old || this.loaded) this.touched.add(change.thread);
+    // With no seqs here, the ones that the load reads count, also after a second change.
+    if (change.info !== undefined) this.touched.add(change.thread);
     const info = change.info !== undefined ? change.info : (old?.info ?? null);
     const entry = change.facts ? { facts: change.facts, info } : null;
     if (entry) this.entries.set(change.thread, entry);
