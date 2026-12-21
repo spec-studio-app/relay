@@ -24,12 +24,17 @@ import {
   referencesDropped,
 } from "./tools.js";
 import { consoleLogger, type Logger } from "./log.js";
+import { PairLimit } from "./pairLimit.js";
+import { phoneRouter } from "./phone/routes.js";
+import type { PhoneStore } from "./store/types.js";
 import type { AgentBackend } from "./backend.js";
 import { OFFLINE_READ_TOOLS, type OfflineReader, type ToolText } from "./offline.js";
 
 export interface LocalTools {
   answer(tool: string, args: Record<string, unknown>): Promise<ToolText>;
 }
+
+export { PairLimit } from "./pairLimit.js";
 
 import { DEFAULT_CALL_TIMEOUT_MS } from "./config.js";
 import { STORE_UNAVAILABLE_TEXT, StoreUnavailableError } from "./store/errors.js";
@@ -42,7 +47,7 @@ export const DEFAULT_PING_INTERVAL_MS = 20_000;
 export const DEFAULT_PROBE_TIMEOUT_MS = 3_000;
 
 export interface RelayConfig {
-  /** The public origin, e.g. https://studio-mcp.loomis.io. It is the OAuth issuer. */
+  /** The public origin, e.g. https://relay.example.com. It is the OAuth issuer. */
   publicUrl: string;
   loginPasswordBcrypt: string;
   callTimeoutMs?: number;
@@ -77,6 +82,12 @@ export interface RelayConfig {
   oauthStore?: OAuthStore;
   /** The tools that the relay answers itself (send_message, read_messages, ...). */
   localTools?: (hub: AgentHub) => LocalTools;
+  /** The iPhones (docs/phone-wire.md). Without it the relay has no phone hub. */
+  phones?: PhoneDeps;
+}
+
+export interface PhoneDeps {
+  store: PhoneStore;
 }
 
 export interface Relay {
@@ -217,6 +228,19 @@ export function createRelay(config: RelayConfig): Relay {
     log({ event: "unpaired" });
     res.status(204).end();
   });
+
+  if (config.phones && config.agentBackend) {
+    const backend = config.agentBackend;
+    app.use(
+      phoneRouter({
+        store: config.phones.store,
+        verifyAgent: (hash) => backend.verifyAgent(hash),
+        relayUrl: publicUrl.href.replace(/\/$/, ""),
+        now,
+        log,
+      }),
+    );
+  }
 
   app.use(
     mcpAuthRouter({
@@ -412,52 +436,4 @@ function buildMcpServer(hub: AgentHub, log: Logger, offline?: OfflineReader, loc
     }
   }
   return server;
-}
-
-/**
- * The limit on wrong pairing codes: per source IP, and a ceiling for all
- * sources. A limited request must prove its code with a query before the relay
- * runs the pair update.
- */
-export class PairLimit {
-  private readonly failures = new Map<string, number[]>();
-  private all: number[] = [];
-
-  constructor(
-    private readonly o: { perSource: number; total: number; windowMs: number; maxSources: number } = {
-      perSource: 10,
-      total: 100,
-      windowMs: 15 * 60 * 1000,
-      maxSources: 10_000,
-    },
-    private readonly nowMs: () => number = Date.now,
-  ) {}
-
-  private prune(): void {
-    const start = this.nowMs() - this.o.windowMs;
-    this.all = this.all.filter((t) => t > start);
-    for (const [source, times] of this.failures) {
-      const recent = times.filter((t) => t > start);
-      if (recent.length === 0) this.failures.delete(source);
-      else this.failures.set(source, recent);
-    }
-  }
-
-  limited(source: string): boolean {
-    this.prune();
-    return (this.failures.get(source)?.length ?? 0) >= this.o.perSource || this.all.length >= this.o.total;
-  }
-
-  fail(source: string): void {
-    this.prune();
-    const now = this.nowMs();
-    this.all.push(now);
-    if (!this.failures.has(source) && this.failures.size >= this.o.maxSources) {
-      const oldest = this.failures.keys().next().value;
-      if (oldest !== undefined) this.failures.delete(oldest);
-    }
-    const times = this.failures.get(source) ?? [];
-    times.push(now);
-    this.failures.set(source, times);
-  }
 }

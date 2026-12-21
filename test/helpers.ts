@@ -58,6 +58,7 @@ export async function startRelay(
     mcpBodyLimit?: number;
     codecDataKeys?: RelayConfig["codecDataKeys"];
     uiOrigin?: string;
+    phones?: RelayConfig["phones"];
     /**
      * True (the default): the test agent's secret (AGENT_SECRET) counts as paired,
      * beside the backend's own paired secrets. The Temporal harness pairs it for real.
@@ -80,6 +81,7 @@ export async function startRelay(
     mcpBodyLimit: options.mcpBodyLimit,
     codecDataKeys: options.codecDataKeys,
     uiOrigin: options.uiOrigin,
+    phones: options.phones,
     callTimeoutMs: options.callTimeoutMs ?? 2000,
     pingIntervalMs: options.pingIntervalMs ?? 60_000,
     probeTimeoutMs: options.probeTimeoutMs ?? 500,

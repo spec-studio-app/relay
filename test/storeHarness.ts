@@ -131,6 +131,7 @@ export async function harness(
         oauthStore: storeOAuthStore(store.config),
         mcpBodyLimit: mcpBodyLimit(maxBytes),
         codecDataKeys: keys.data,
+        phones: { store: store.phones },
         localTools: (hub) =>
           new MessageTools({
             specs: store.specs,

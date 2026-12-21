@@ -72,6 +72,7 @@ export async function serve(
     }),
     offline: new OfflineTools({ specs: gate.specs, benches: gate.benches, config: gate.config }),
     oauthStore: storeOAuthStore(gate.config),
+    phones: { store: gate.phones },
     localTools: (hub) =>
       new MessageTools({
         specs: gate.specs,
