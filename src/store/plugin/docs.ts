@@ -43,7 +43,24 @@ export async function guard<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 export class Docs {
-  constructor(readonly client: PluginClient) {}
+  private stopped = false;
+
+  constructor(private readonly plugin: PluginClient) {}
+
+  /**
+   * The client of the plugin. After stop() each use of it fails as "not
+   * available": a late call, for example at the end of a socket, must not write
+   * to a plugin process that stops.
+   */
+  get client(): PluginClient {
+    if (this.stopped) throw new StoreUnavailableError(undefined, "The store is closed.");
+    return this.plugin;
+  }
+
+  /** The store closes: no more calls. */
+  stop(): void {
+    this.stopped = true;
+  }
 
   async get<T>(collection: string, key: string): Promise<Doc<T> | null> {
     const r = await guard(() => this.client.state.get({ collection, key }));

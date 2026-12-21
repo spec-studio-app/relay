@@ -125,13 +125,19 @@ export async function harness(
         if (!(await store.config.pair(pairCodeHash(code), AGENT_SECRET_SHA256, new Date()))) throw new Error("The test agent did not pair.");
         testAgentPaired = true;
       }
-      return startRelay({
+      const relay = await startRelay({
         agentBackend: storeAgentBackend({ specs: store.specs, benches: store.benches, config: store.config, attachments, identity: () => store.identity(), phones: store.phones }),
         offline: new OfflineTools({ specs: store.specs, benches: store.benches, config: store.config }),
         oauthStore: storeOAuthStore(store.config),
         mcpBodyLimit: mcpBodyLimit(maxBytes),
         codecDataKeys: keys.data,
-        phones: { store: store.phones },
+        phones: {
+          store: store.phones,
+          specs: store.specs,
+          benches: store.benches,
+          attachments,
+          archivedRepos: async () => (await store.config.archivedRepos())?.repos ?? null,
+        },
         localTools: (hub) =>
           new MessageTools({
             specs: store.specs,
@@ -146,6 +152,8 @@ export async function harness(
         ...relayOptions,
         testAgentPaired: false,
       });
+      relay.relay.startPhones();
+      return relay;
     },
     async close() {
       await store.close();

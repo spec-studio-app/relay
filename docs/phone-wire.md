@@ -34,7 +34,7 @@ The phone sends `Authorization: Bearer <phone secret>`. 401 means that the phone
 
 ## WebSocket `/phone` (Authorization: Bearer <phone secret>)
 
-A wrong secret gets HTTP 401 at the upgrade. Close codes: 4001 `unpaired`, 4002 `incompatible`. The relay pings; the app answers the ping.
+A wrong secret gets HTTP 401 at the upgrade. Close codes: 4001 `unpaired`, 4002 `incompatible`, 1013 the store is not available for a `hello` or a `send`: the app connects again and sends again each message that has no answer. The relay pings; the app answers the ping.
 
 ### Phone to relay
 
@@ -70,7 +70,7 @@ A wrong secret gets HTTP 401 at the upgrade. Close codes: 4001 `unpaired`, 4002 
 
 `{ thread, kind: "spec" | "chat", slug: string or null, title, group: "needsYou" | "working" | "idle" | "napping", repos: [{ name, color: <area color> or null }], stage: string or null, status: string or null, note: string or null, line, since: time or null, unread, critter }`
 
-- `line` is the status text for the row. `critter` is the name that decides the critter, as on the Mac.
+- `line` is the status text for the row. `critter` is the name that decides the critter, as on the Mac: the slug of a spec, and the `<benchKey>` of a chat.
 - `color` is one of `blue purple green orange red yellow brown graphite`, or null with no area.
 - The inbox has no spec that is paused, shipped or in an archived repo.
 - `unread` counts the messages of the session above this phone's cursor.

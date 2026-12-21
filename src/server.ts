@@ -25,7 +25,10 @@ import {
 } from "./tools.js";
 import { consoleLogger, type Logger } from "./log.js";
 import { PairLimit } from "./pairLimit.js";
+import { Board } from "./phone/board.js";
+import { NO_PUSHES_TEXT, PhoneHub, type PhoneHubOptions } from "./phone/hub.js";
 import { phoneRouter } from "./phone/routes.js";
+import type { Attachments } from "./attachments.js";
 import type { PhoneStore } from "./store/types.js";
 import type { AgentBackend } from "./backend.js";
 import { OFFLINE_READ_TOOLS, type OfflineReader, type ToolText } from "./offline.js";
@@ -88,11 +91,20 @@ export interface RelayConfig {
 
 export interface PhoneDeps {
   store: PhoneStore;
+  specs: PhoneHubOptions["specs"];
+  benches: PhoneHubOptions["benches"];
+  attachments: Attachments;
+  /** The archived repo paths that the Mac sent last, or null when it sent no list. */
+  archivedRepos: () => Promise<string[] | null>;
 }
 
 export interface Relay {
   app: Express;
   hub: AgentHub;
+  /** The hub of the iPhones, when the relay has one. */
+  phoneHub: PhoneHub | null;
+  /** The store is open: read what the iPhones need. Before it, each phone call reads it itself. */
+  startPhones(): void;
   /** Attach the agent WebSocket upgrade handler to an HTTP server. */
   attach(server: Server): void;
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void;
@@ -229,15 +241,34 @@ export function createRelay(config: RelayConfig): Relay {
     res.status(204).end();
   });
 
+  let phoneHub: PhoneHub | null = null;
+  let board: Board | null = null;
   if (config.phones && config.agentBackend) {
     const backend = config.agentBackend;
+    const phones = config.phones;
+    const theBoard = (board = new Board({ store: phones.store, archivedRepos: phones.archivedRepos, log }));
+    const theHub = (phoneHub = new PhoneHub({
+      store: phones.store,
+      board: theBoard,
+      specs: phones.specs,
+      benches: phones.benches,
+      attachments: phones.attachments,
+      agent: hub,
+      pushes: { enabled: false, test: async () => NO_PUSHES_TEXT },
+      now,
+      log,
+      pingIntervalMs: config.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS,
+      authTimeoutMs: config.agentAuthTimeoutMs,
+    }));
     app.use(
       phoneRouter({
-        store: config.phones.store,
+        store: phones.store,
         verifyAgent: (hash) => backend.verifyAgent(hash),
         relayUrl: publicUrl.href.replace(/\/$/, ""),
         now,
         log,
+        connected: (id) => theHub.connected(id),
+        paired: (id) => theBoard.startCursors(id),
       }),
     );
   }
@@ -349,7 +380,7 @@ export function createRelay(config: RelayConfig): Relay {
   app.delete("/mcp", bearer, storeDown, methodNotAllowed);
 
   const handleUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-    if (!hub.handleUpgrade(req, socket, head)) {
+    if (!hub.handleUpgrade(req, socket, head) && !phoneHub?.handleUpgrade(req, socket, head)) {
       socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
       socket.destroy();
     }
@@ -358,12 +389,16 @@ export function createRelay(config: RelayConfig): Relay {
   return {
     app,
     hub,
+    phoneHub,
+    startPhones: () => board?.start(),
     handleUpgrade,
     attach(server: Server) {
       server.on("upgrade", handleUpgrade);
     },
     close() {
       hub.close();
+      phoneHub?.close();
+      board?.close();
     },
   };
 }

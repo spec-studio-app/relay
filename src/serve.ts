@@ -72,7 +72,13 @@ export async function serve(
     }),
     offline: new OfflineTools({ specs: gate.specs, benches: gate.benches, config: gate.config }),
     oauthStore: storeOAuthStore(gate.config),
-    phones: { store: gate.phones },
+    phones: {
+      store: gate.phones,
+      specs: gate.specs,
+      benches: gate.benches,
+      attachments,
+      archivedRepos: async () => (await gate.config.archivedRepos())?.repos ?? null,
+    },
     localTools: (hub) =>
       new MessageTools({
         specs: gate.specs,
@@ -133,6 +139,7 @@ export async function serve(
       return;
     }
     gate.open(store);
+    relay.startPhones();
     log({ event: "store_ready", moving: gate.movingIds().length });
   })();
   ready.catch(() => undefined);

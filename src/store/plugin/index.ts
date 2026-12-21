@@ -342,6 +342,7 @@ export async function openPluginStore(
       stop.abort();
       specs.close();
       benches.close();
+      docs.stop();
       // A stdio plugin is this process's own: stop it. A sidecar is shared: only stop to call it.
       if (plugin.transport === "stdio") await client.shutdown().catch(() => client.close());
       else await client.close();
