@@ -14,11 +14,12 @@ import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import type { Logger } from "../../log.js";
 import type { Attributes, NewEvent } from "../../vendor/plugin-sdk/index.js";
-import { FINISHED_GRACE_MS, STATUS_KINDS, initialSpecState, type Attachment, type Message, type SpecAddress, type SpecMemo, type SpecWorkflowState } from "../../rules/types.js";
+import { FINISHED_GRACE_MS, STATUS_KINDS, initialSpecState, type Message, type SpecAddress, type SpecMemo, type SpecWorkflowState } from "../../rules/types.js";
 import {
   MAX_WAIT_MS,
   applyAck,
   applyGone,
+  applyPhoneSend,
   applySend,
   applyState,
   applySync,
@@ -41,7 +42,8 @@ import {
 } from "../../rules/specRules.js";
 import { SpecClosingError, SpecDroppedError, SpecNotFoundError } from "../errors.js";
 import { CLOSED_KEEP_MS, CLOSED_SPECS, SPECS, closedAttributes, specAttributes, specKey, type AppCursor, type ClosedDoc, type SpecDoc } from "./layout.js";
-import type { ListedSpec, SpecRef, SpecStore, StoreSyncInput } from "../types.js";
+import { threadMark } from "../../rules/threadRules.js";
+import type { ListedSpec, SpecRef, SpecStore, StoreSend, StoreSyncInput } from "../types.js";
 import { KeyQueue, MAX_TRIES, OTHER_DEPLOY_TEXT, guard, waitForChange, type Doc, type Docs } from "./docs.js";
 import { StoreRefusedError, StoreUnavailableError } from "../errors.js";
 
@@ -142,8 +144,23 @@ export interface PluginSpecStoreOptions {
   /** How long a finished spec stays after its last call (tests set less). */
   graceMs?: number;
   now?: () => Date;
+  /** After a write of a spec. `messages`: its inboxes changed. It must not throw. */
+  changed?: (state: SpecWorkflowState, messages: boolean) => Promise<void>;
+  /** After the end of a finished spec: its document is gone. It must not throw. */
+  closed?: (spec: SpecRef, shipped: boolean) => Promise<void>;
 }
 
+
+/** A write that the phone store gets. */
+interface Told {
+  state: SpecWorkflowState;
+  /** The inboxes changed: the thread needs a merge. */
+  messages: boolean;
+}
+
+function tell(before: SpecWorkflowState | null, state: SpecWorkflowState): Told {
+  return { state, messages: threadMark(before) !== threadMark(state) };
+}
 
 /** The stream of a spec's events. */
 export function specStream(spec: SpecRef): string {
@@ -212,7 +229,9 @@ export class PluginSpecStore implements SpecStore {
     return this.queue.run(key, async () => {
       if (this.closing.has(key)) throw new SpecClosingError();
       let after: SpecDoc | null = null;
+      let told: Told | null = null;
       const result = await this.docs.update<SpecDoc, T>(SPECS, key, (doc) => {
+        told = null;
         if (!doc) throw new SpecNotFoundError();
         if (doc.value.state.deployId !== this.o.deployId) throw new StoreRefusedError(OTHER_DEPLOY_TEXT);
         const state = structuredClone(doc.value.state);
@@ -222,12 +241,19 @@ export class PluginSpecStore implements SpecStore {
           return { result: out.result };
         }
         after = { version: 1, state, lastActivityAt: this.nowDate().getTime(), ...(doc.value.app ? { app: doc.value.app } : {}) };
+        if (out.changed) told = tell(doc.value.state, state);
         return { write: { value: after, attributes: specAttributes(state) }, result: out.result };
       });
       const kept = after as SpecDoc | null;
       if (kept) this.schedule(kept.state, kept.lastActivityAt);
+      await this.tellChange(told);
       return result;
     });
+  }
+
+  /** Tell the phone store about a write, in the spec's queue: the changes come in order. */
+  private async tellChange(told: Told | null): Promise<void> {
+    if (told) await this.o.changed?.(told.state, told.messages);
   }
 
   private async append(spec: SpecRef, events: NewEvent[]): Promise<void> {
@@ -287,6 +313,7 @@ export class PluginSpecStore implements SpecStore {
           result: undefined,
         }));
         await this.docs.remove(SPECS, key, doc.version);
+        await this.o.closed?.(spec, closed.memo.stage === "merged");
         // On a store that the Mac shares, the stream is the Mac's history too
         // (its activity events): it stays. A stream with only the relay's own
         // events (a separate store) goes with the spec.
@@ -357,11 +384,13 @@ export class PluginSpecStore implements SpecStore {
         if (closed && !startsSpec(input)) return { line: lastSyncLine(input), applied: false };
       }
       let after: SpecDoc | null = null;
+      let told: Told | null = null;
       const events = [{ type: "sync", data: { lines: syncLines(sync) } as never }];
       this.docs.checkEvents(events);
       const result = await this.docs.update<SpecDoc, SyncResult>(SPECS, key, (doc) => {
         if (doc && doc.value.state.deployId !== this.o.deployId) throw new StoreRefusedError(OTHER_DEPLOY_TEXT);
         const mine = doc;
+        told = null;
         const state = mine
           ? structuredClone(mine.value.state)
           : initialSpecState(this.o.deployId, { repoKey: spec.repoKey, slug: spec.slug, ...(spec.repo ? { repo: spec.repo } : {}) }, undefined, this.graceMs);
@@ -371,11 +400,13 @@ export class PluginSpecStore implements SpecStore {
           return { result: out.result };
         }
         after = { version: 1, state, lastActivityAt: this.nowDate().getTime(), ...(mine?.value.app ? { app: mine.value.app } : {}) };
+        told = tell(mine?.value.state ?? null, state);
         return { write: { value: after, attributes: specAttributes(state) }, result: out.result };
       });
       if (closed) await this.docs.remove(CLOSED_SPECS, key).catch(() => this.o.log({ event: "closed_record_remove_failed" }));
       const kept = after as SpecDoc | null;
       if (kept) this.schedule(kept.state, kept.lastActivityAt);
+      await this.tellChange(told);
       if (result.applied) await this.append(spec, events);
       return result;
     });
@@ -443,8 +474,10 @@ export class PluginSpecStore implements SpecStore {
         const picked = restart || !doc ? firstSyncLines(read.lines) : read.lines;
         const lines = picked.flatMap((l) => (l.event ? [{ line: l.line, event: withUploads(l.line, l.event, input.attachments) }] : []));
         let after: SpecDoc | null = null;
+        let told: Told | null = null;
         try {
           const result = await this.docs.update<SpecDoc, SyncResult>(SPECS, key, (cur) => {
+            told = null;
             if (cur && cur.value.state.deployId !== this.o.deployId) throw new StoreRefusedError(OTHER_DEPLOY_TEXT);
             // Another write moved the cursor after this read: read the stream again.
             if (!restart && !isDeepStrictEqual(cur?.value.app ?? null, doc?.value.app ?? null)) throw new CursorMoved();
@@ -474,11 +507,13 @@ export class PluginSpecStore implements SpecStore {
             }
             const lastActivityAt = out.changed || !cur ? this.nowDate().getTime() : cur.value.lastActivityAt;
             after = { version: 1, state, lastActivityAt, app: read.to };
+            if (out.changed || !cur) told = tell(cur?.value.state ?? null, state);
             return { write: { value: after, attributes: specAttributes(state) }, result: answer };
           });
           if (closed) await this.docs.remove(CLOSED_SPECS, key).catch(() => this.o.log({ event: "closed_record_remove_failed" }));
           const kept = after as SpecDoc | null;
           if (kept) this.schedule(kept.state, kept.lastActivityAt);
+          await this.tellChange(told);
           return result;
         } catch (error) {
           if (error instanceof CursorMoved) continue;
@@ -548,10 +583,17 @@ export class PluginSpecStore implements SpecStore {
     }
   }
 
-  async send(spec: SpecRef, input: { text: string; replyTo?: string; attachments?: Attachment[] }): Promise<{ seq: number; message: Message }> {
-    const id = randomUUID();
+  async send(spec: SpecRef, input: StoreSend): Promise<{ seq: number; message: Message }> {
+    // The phone makes the ID of its message, so a second send of it adds nothing.
+    const id = input.phone?.id ?? randomUUID();
     this.docs.checkEvents([{ type: "message", data: { ...input, id } as never }]);
+    let added = true;
     const sent = await this.change(spec, (s) => {
+      if (input.phone) {
+        const out = applyPhoneSend(s, { ...input, id, at: this.env.now() });
+        added = out.changed;
+        return out;
+      }
       try {
         checkSend(s);
       } catch {
@@ -559,7 +601,7 @@ export class PluginSpecStore implements SpecStore {
       }
       return { result: applySend(s, { ...input, id, at: this.env.now() }), changed: true };
     });
-    await this.append(spec, [{ type: "message", data: sent.message as never }]);
+    if (added) await this.append(spec, [{ type: "message", data: sent.message as never }]);
     return sent;
   }
 
@@ -593,6 +635,11 @@ export class PluginSpecStore implements SpecStore {
       if (n > 0) this.reading.set(key, n);
       else this.reading.delete(key);
     }
+  }
+
+  /** The states of this deploy's specs. */
+  async states(): Promise<SpecWorkflowState[]> {
+    return (await this.docs.list<SpecDoc>(SPECS, { deployId: this.o.deployId })).map((item) => item.value.state).filter((s) => s.deployId === this.o.deployId);
   }
 
   /** This deploy's spec, or null. A spec of another deploy on the same storage counts as none. */

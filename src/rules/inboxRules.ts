@@ -8,7 +8,7 @@
 // This file runs in the workflow sandbox too: keep it free of Node APIs. Keep
 // the order of the `newId()` calls: a change in that order changes the replay
 // of a history.
-import { COORDINATOR_KEEP, type Attachment, type InboxMessage, type Inboxes } from "./types.js";
+import { COORDINATOR_KEEP, type Attachment, type InboxMessage, type Inboxes, type TurnMemory } from "./types.js";
 
 export type { InboxMessage, Inboxes };
 
@@ -29,7 +29,21 @@ export interface SendInput {
   replyTo?: string;
   attachments?: Attachment[];
   at: string;
+  /** The user wrote it on the iPhone (the phone hub only). */
+  phone?: PhoneSend;
 }
+
+/** The part of a send that only the phone hub gives. */
+export interface PhoneSend {
+  /** The ID of the session's question that the message answers. */
+  answers?: string;
+}
+
+/** The relay refuses a phone message for good. The message is the text for the user. */
+export class SendRefused extends Error {}
+
+/** The refusal of a phone message whose ID another message has. */
+export const ID_IN_USE_TEXT = "Another message has this ID.";
 
 export interface AckInput {
   seq: number;
@@ -50,7 +64,15 @@ export const MAX_WAIT_MS = 20_000;
 
 /** The text of the note for Claude AI when the Mac did not take a message. */
 export function bounceText(reason: string): string {
-  return `The Mac did not take the message: ${reason}`;
+  return `${BOUNCE_PREFIX}${reason}`;
+}
+
+const BOUNCE_PREFIX = "The Mac did not take the message: ";
+
+/** The refused message and the reason of a bounce note, or null for another message. */
+export function bounceOf(m: InboxMessage): { id: string; reason: string } | null {
+  if (m.from !== "session" || !m.replyTo || !m.text.startsWith(BOUNCE_PREFIX)) return null;
+  return { id: m.replyTo, reason: m.text.slice(BOUNCE_PREFIX.length) };
 }
 
 /** Add a message for Claude AI. The inbox keeps its newest COORDINATOR_KEEP messages. */
@@ -142,6 +164,40 @@ export function addForMac<M extends InboxMessage>(box: Inboxes<M>, send: SendInp
   } as unknown as M;
   box.mac.messages.push(message);
   return { seq, message };
+}
+
+/**
+ * The message of the iPhone with this ID that the inboxes have, or null. Each
+ * phone message has a copy in the coordinator inbox, which stays after the
+ * Mac's ack. `seq` is 0 when the message no longer waits for the Mac.
+ */
+export function sentFromPhone<M extends InboxMessage>(box: Inboxes<M>, id: string): { seq: number; message: M } | null {
+  const waiting = box.mac.messages.find((m) => m.id === id);
+  if (waiting?.via) return { seq: waiting.seq, message: waiting };
+  const copy = box.coordinator.messages.find((m) => m.id === id);
+  if (copy?.via) return { seq: 0, message: copy };
+  if (waiting || copy) throw new SendRefused(ID_IN_USE_TEXT);
+  return null;
+}
+
+/**
+ * Add a message that the user wrote on the iPhone: for the Mac, and a copy
+ * from the user for Claude AI, in one change. The Mac's message is a
+ * coordinator message with `via`, so an older app takes it too.
+ */
+export function addFromPhone<M extends InboxMessage>(
+  box: Inboxes<M> & TurnMemory,
+  send: SendInput,
+  macOrigin: Origin<M>,
+  coordinatorOrigin: Origin<M>,
+): { seq: number; message: M } {
+  const answers = send.phone?.answers;
+  const text = answers ? box.questions?.find((q) => q.id === answers)?.text : undefined;
+  const sent = addForMac(box, send, macOrigin);
+  Object.assign(sent.message, { via: "iphone", ...(answers ? { answers } : {}), ...(text ? { answersText: text } : {}) });
+  const { seq: _seq, ...copy } = sent.message;
+  addForCoordinator(box, { ...copy, ...coordinatorOrigin, from: "user" } as unknown as Omit<M, "seq">);
+  return sent;
 }
 
 /** The Mac took a message (or refused it with an error: then Claude AI gets a note). */

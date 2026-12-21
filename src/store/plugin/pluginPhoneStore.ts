@@ -1,0 +1,307 @@
+// The plugin store of the iPhones (docs/phone-wire.md):
+//   phones/<phone ID>       a paired phone: its name, settings, cursors, notices
+//   threads/<thread key>    the messages of a spec or a chat, in both directions
+//   phone-relay/registry    the paired phones with the hash of each secret, and the live code
+//   phone-relay/areas, phone-relay/mac, phone-relay/pushes
+// The spec store and the bench store call specChanged and benchChanged after
+// each write: a thread follows from the inboxes (rules/threadRules.ts). A
+// merge that fails or that a crash prevented happens at the next one, so it
+// never fails the write of the spec.
+import { randomUUID } from "node:crypto";
+import type { Logger } from "../../log.js";
+import type { BenchState, SpecWorkflowState } from "../../rules/types.js";
+import {
+  chatFacts,
+  initialPhone,
+  pairPhone,
+  phoneCodeValid,
+  specFacts,
+  threadKey,
+  type Area,
+  type Facts,
+  type PhoneRegistry,
+  type PhoneState,
+  type ThreadRef,
+} from "../../rules/phoneRules.js";
+import { mergeThread, threadInfo, type MergeResult, type ThreadSource, type ThreadState } from "../../rules/threadRules.js";
+import { StoreRefusedError } from "../errors.js";
+import type { OpenThread, PhoneChange, PhoneStore, PushRecord, SpecRef } from "../types.js";
+import { KeyQueue, OTHER_DEPLOY_TEXT, type Doc, type Docs } from "./docs.js";
+import { PHONES, PHONE_RELAY, THREADS } from "./layout.js";
+
+const REGISTRY = "registry";
+const AREAS = "areas";
+const MAC = "mac";
+const PUSHES = "pushes";
+
+/** Each document has its state and its deploy, as the other documents of the relay. */
+interface PhoneDoc<T> {
+  version: 1;
+  deployId: string;
+  state: T;
+}
+
+/** How many threads the first fill brings up to date at the same time. */
+const FILL_AT_ONCE = 8;
+
+export interface PluginPhoneStoreOptions {
+  deployId: string;
+  log: Logger;
+  specs: () => { state(spec: SpecRef): Promise<SpecWorkflowState | null>; states(): Promise<SpecWorkflowState[]> };
+  benches: () => { get(bench: { repoKey: string }): Promise<BenchState | null>; states(): Promise<BenchState[]> };
+}
+
+export class PluginPhoneStore implements PhoneStore {
+  private readonly queue = new KeyQueue();
+  private readonly listeners = new Set<(change: PhoneChange) => void>();
+
+  constructor(
+    private readonly docs: Docs,
+    private readonly o: PluginPhoneStoreOptions,
+  ) {}
+
+  watch(listener: (change: PhoneChange) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private emit(change: PhoneChange): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(change);
+      } catch {
+        this.o.log({ event: "phone_listener_failed" });
+      }
+    }
+  }
+
+  // ---- documents ----
+
+  private mine<T>(doc: Doc<PhoneDoc<T>> | null): T | null {
+    if (doc && doc.value.deployId !== this.o.deployId) throw new StoreRefusedError(OTHER_DEPLOY_TEXT);
+    return doc ? doc.value.state : null;
+  }
+
+  private async read<T>(collection: string, key: string): Promise<T | null> {
+    return this.mine(await this.docs.get<PhoneDoc<T>>(collection, key));
+  }
+
+  /** Read, change, write. `null` from the rule deletes the document, `undefined` leaves it. */
+  private change<T, R>(collection: string, key: string, rule: (state: T | null) => { state?: T | null; result: R }): Promise<R> {
+    return this.queue.run(`${collection}/${key}`, () =>
+      this.docs.update<PhoneDoc<T>, R>(collection, key, (doc) => {
+        const state = this.mine(doc);
+        const out = rule(state === null ? null : structuredClone(state));
+        if (out.state === undefined) return { result: out.result };
+        if (out.state === null) return { delete: true, result: out.result };
+        return { write: { value: { version: 1, deployId: this.o.deployId, state: out.state }, attributes: { deployId: this.o.deployId } }, result: out.result };
+      }),
+    );
+  }
+
+  // ---- pairing ----
+
+  private async registry(): Promise<PhoneRegistry> {
+    return (await this.read<PhoneRegistry>(PHONE_RELAY, REGISTRY)) ?? { deployId: this.o.deployId, code: null, phones: [] };
+  }
+
+  private changeRegistry<R>(rule: (s: PhoneRegistry) => { changed: boolean; result: R }): Promise<R> {
+    return this.change<PhoneRegistry, R>(PHONE_RELAY, REGISTRY, (state) => {
+      const next = state ?? { deployId: this.o.deployId, code: null, phones: [] };
+      const out = rule(next);
+      return { ...(out.changed ? { state: next } : {}), result: out.result };
+    });
+  }
+
+  async setCode(code: { hash: string; expiresAt: number }): Promise<void> {
+    await this.changeRegistry((s) => {
+      s.code = code;
+      return { changed: true, result: undefined };
+    });
+  }
+
+  async codeValid(codeHash: string): Promise<boolean> {
+    return phoneCodeValid(await this.registry(), codeHash, Date.now());
+  }
+
+  async pair(codeHash: string, phone: { hash: string; name: string }, at: Date): Promise<PhoneState | null> {
+    const entry = { id: randomUUID(), hash: phone.hash, name: phone.name, pairedAt: at.toISOString() };
+    const paired = await this.changeRegistry((s) => {
+      const result = pairPhone(s, codeHash, entry, at.getTime());
+      return { changed: result !== null, result };
+    });
+    if (!paired) return null;
+    for (const id of paired.removed) await this.forget(id);
+    return this.update(entry.id, () => true);
+  }
+
+  async phoneOf(secretHash: string): Promise<string | null> {
+    return (await this.registry()).phones.find((p) => p.hash === secretHash)?.id ?? null;
+  }
+
+  async phones(): Promise<PhoneState[]> {
+    const { phones } = await this.registry();
+    return Promise.all(phones.map(async (p) => (await this.read<PhoneState>(PHONES, p.id)) ?? initialPhone(this.o.deployId, { id: p.id, name: p.name, pairedAt: p.pairedAt })));
+  }
+
+  async phone(id: string): Promise<PhoneState | null> {
+    return (await this.phones()).find((p) => p.id === id) ?? null;
+  }
+
+  async update(id: string, change: (phone: PhoneState) => boolean): Promise<PhoneState | null> {
+    // The registry decides who is paired: a late write never makes a removed phone again.
+    const entry = (await this.registry()).phones.find((p) => p.id === id);
+    if (!entry) return null;
+    const { phone, changed } = await this.change<PhoneState, { phone: PhoneState; changed: boolean }>(PHONES, id, (state) => {
+      const next = state ?? initialPhone(this.o.deployId, { id, name: entry.name, pairedAt: entry.pairedAt });
+      const changed = change(next);
+      return { ...(changed ? { state: next } : {}), result: { phone: next, changed } };
+    });
+    if (changed) this.emit({ type: "phone", phone });
+    return phone;
+  }
+
+  async remove(id: string): Promise<boolean> {
+    const removed = await this.changeRegistry((s) => {
+      const before = s.phones.length;
+      s.phones = s.phones.filter((p) => p.id !== id);
+      return { changed: s.phones.length !== before, result: s.phones.length !== before };
+    });
+    if (removed) await this.forget(id);
+    return removed;
+  }
+
+  /** The end of a phone that the registry no longer has: its secret does not work from here on. */
+  private async forget(id: string): Promise<void> {
+    this.emit({ type: "phone-gone", id });
+    await this.change<PhoneState, void>(PHONES, id, () => ({ state: null, result: undefined })).catch(() => this.o.log({ event: "phone_remove_failed" }));
+  }
+
+  // ---- threads ----
+
+  /** After a write of a spec, in the spec's queue. Never throws. */
+  async specChanged(state: SpecWorkflowState, messages: boolean): Promise<void> {
+    const facts = specFacts(state);
+    if (state.dropped) await this.end(facts.thread, false);
+    else await this.follow(facts, state, messages);
+  }
+
+  /** After the end of a finished spec. Never throws. */
+  async specClosed(spec: SpecRef, shipped: boolean): Promise<void> {
+    await this.end(threadKey({ kind: "spec", ...spec }), shipped);
+  }
+
+  /** After a write of a bench, in the bench's queue. Never throws. */
+  async benchChanged(state: BenchState, messages: boolean): Promise<void> {
+    const facts = chatFacts(state);
+    if (facts) await this.follow(facts, state, messages);
+  }
+
+  private async follow(facts: Facts, source: ThreadSource, messages: boolean): Promise<void> {
+    let merged: MergeResult | null = null;
+    if (messages) merged = await this.merge(facts.thread, async () => source).catch(() => null);
+    if (messages && !merged) this.o.log({ event: "thread_merge_failed" });
+    this.emit({
+      type: "thread",
+      thread: facts.thread,
+      facts,
+      shipped: facts.shipped,
+      messages: merged?.changed ?? [],
+      ...(merged ? { info: merged.thread ? threadInfo(merged.thread) : null } : {}),
+      made: merged?.made ?? false,
+    });
+  }
+
+  /** The spec is gone or closed: its thread goes, with the phones' marks of it. */
+  private async end(thread: string, shipped: boolean): Promise<void> {
+    try {
+      await this.queue.run(thread, () => this.change<ThreadState, void>(THREADS, thread, (state) => ({ ...(state ? { state: null } : {}), result: undefined })));
+      await this.forgetMarks(thread);
+    } catch {
+      this.o.log({ event: "thread_remove_failed" });
+    }
+    this.emit({ type: "thread", thread, facts: null, shipped, messages: [], info: null, made: false });
+  }
+
+  /**
+   * Merge the state into the thread. The state is read in the thread's queue,
+   * and a removal comes after the write that causes it. So an older state never
+   * brings back a thread that is gone. Null: there is no such spec or chat.
+   */
+  private merge(thread: string, read: () => Promise<ThreadSource | null>): Promise<MergeResult | null> {
+    return this.queue.run(thread, async () => {
+      const source = await read();
+      if (!source) return null;
+      let again = false;
+      const result = await this.change<ThreadState, MergeResult>(THREADS, thread, (old) => {
+        const merged = mergeThread(old, source, { deployId: this.o.deployId, thread }, randomUUID);
+        again = old !== null && merged.thread?.gen !== old.gen;
+        if (again && !merged.thread) return { state: null, result: merged };
+        return { ...(merged.changed.length > 0 ? { state: merged.thread } : {}), result: merged };
+      });
+      // The spec was made again: the phones' marks belong to the old one.
+      if (again) await this.forgetMarks(thread);
+      return result;
+    });
+  }
+
+  private async forgetMarks(thread: string): Promise<void> {
+    for (const { id } of (await this.registry()).phones) {
+      await this.update(id, (phone) => {
+        if (!(thread in phone.cursors) && !phone.mutes.includes(thread)) return false;
+        delete phone.cursors[thread];
+        phone.mutes = phone.mutes.filter((t) => t !== thread);
+        return true;
+      });
+    }
+  }
+
+  async thread(ref: ThreadRef): Promise<OpenThread | null> {
+    let facts: Facts | null = null;
+    const merged = await this.merge(threadKey(ref), async () => {
+      const state = ref.kind === "spec" ? await this.o.specs().state(ref) : await this.o.benches().get(ref);
+      if (!state) return null;
+      facts = "spec" in state ? (state.dropped ? null : specFacts(state)) : chatFacts(state);
+      return facts ? state : null;
+    });
+    return merged && facts ? { facts, thread: merged.thread } : null;
+  }
+
+  async threads(): Promise<OpenThread[]> {
+    const specs = (await this.o.specs().states()).filter((s) => !s.dropped).map((s) => specFacts(s).ref);
+    const chats = (await this.o.benches().states()).flatMap((s) => chatFacts(s)?.ref ?? []);
+    const refs = [...specs, ...chats];
+    const out: OpenThread[] = [];
+    for (let i = 0; i < refs.length; i += FILL_AT_ONCE) {
+      for (const open of await Promise.all(refs.slice(i, i + FILL_AT_ONCE).map((ref) => this.thread(ref)))) if (open) out.push(open);
+    }
+    return out;
+  }
+
+  // ---- the relay's own documents ----
+
+  async areas(): Promise<Area[]> {
+    return (await this.read<Area[]>(PHONE_RELAY, AREAS)) ?? [];
+  }
+
+  async setAreas(areas: Area[]): Promise<void> {
+    await this.change<Area[], void>(PHONE_RELAY, AREAS, () => ({ state: areas, result: undefined }));
+    this.emit({ type: "areas", areas });
+  }
+
+  async macSeen(): Promise<string | null> {
+    return (await this.read<{ lastSeenAt: string }>(PHONE_RELAY, MAC))?.lastSeenAt ?? null;
+  }
+
+  async setMacSeen(at: Date): Promise<void> {
+    await this.change<{ lastSeenAt: string }, void>(PHONE_RELAY, MAC, () => ({ state: { lastSeenAt: at.toISOString() }, result: undefined }));
+  }
+
+  pushes(): Promise<PushRecord | null> {
+    return this.read<PushRecord>(PHONE_RELAY, PUSHES);
+  }
+
+  async setPushes(record: PushRecord): Promise<void> {
+    await this.change<PushRecord, void>(PHONE_RELAY, PUSHES, () => ({ state: record, result: undefined }));
+  }
+}

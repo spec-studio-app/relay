@@ -6,7 +6,7 @@
 // not move yet (the retry list) throws it; the other calls go to the store.
 import { StoreMovingError, StoreUnavailableError } from "./errors.js";
 import { deskWorkflowId, specWorkflowId } from "../rules/types.js";
-import type { BenchStore, RelayConfigStore, RelayStore, SpecStore, StoreIdentity } from "./types.js";
+import type { BenchStore, PhoneChange, PhoneStore, RelayConfigStore, RelayStore, SpecStore, StoreIdentity } from "./types.js";
 
 export class StoreGate {
   private store: RelayStore | null = null;
@@ -14,6 +14,9 @@ export class StoreGate {
   readonly specs: SpecStore;
   readonly benches: BenchStore;
   readonly config: RelayConfigStore;
+  readonly phones: PhoneStore;
+  /** The listeners of the phone changes. The store gets one listener, at its opening. */
+  private readonly listeners = new Set<(change: PhoneChange) => void>();
 
   /**
    * @param moves true when the store's opening moves the old Temporal store's workflows
@@ -81,11 +84,41 @@ export class StoreGate {
       token: async (kind, hash) => config().token(kind, hash),
       revoke: async (hash, clientId) => config().revoke(hash, clientId),
     };
+    const phones = () => this.need().phones;
+    this.phones = {
+      setCode: async (code) => phones().setCode(code),
+      codeValid: async (hash) => phones().codeValid(hash),
+      pair: async (hash, phone, at) => phones().pair(hash, phone, at),
+      phoneOf: async (hash) => phones().phoneOf(hash),
+      phones: async () => phones().phones(),
+      phone: async (id) => phones().phone(id),
+      update: async (id, change) => phones().update(id, change),
+      remove: async (id) => phones().remove(id),
+      thread: async (ref) => {
+        if (ref.kind === "spec") spec(ref);
+        else bench(ref);
+        return phones().thread(ref);
+      },
+      threads: async () => phones().threads(),
+      areas: async () => phones().areas(),
+      setAreas: async (areas) => phones().setAreas(areas),
+      macSeen: async () => phones().macSeen(),
+      setMacSeen: async (at) => phones().setMacSeen(at),
+      pushes: async () => phones().pushes(),
+      setPushes: async (record) => phones().setPushes(record),
+      watch: (listener) => {
+        this.listeners.add(listener);
+        return () => this.listeners.delete(listener);
+      },
+    };
   }
 
   /** The store is open and started: the calls go to it. */
   open(store: RelayStore): void {
     this.store = store;
+    store.phones?.watch((change) => {
+      for (const listener of this.listeners) listener(change);
+    });
   }
 
   get isOpen(): boolean {

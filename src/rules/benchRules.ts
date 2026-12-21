@@ -5,6 +5,8 @@
 // This file runs in the workflow sandbox too: keep it free of Node APIs.
 import {
   BENCH_OFF_TEXT,
+  noteTurn,
+  plainTurn,
   unreadForCoordinator,
   type BenchAddress,
   type BenchMemo,
@@ -15,9 +17,12 @@ import {
 import {
   ackMac,
   addForMac,
+  addFromPhone,
   addSessionMessage,
   collectMessages,
   hasCoordinatorMessage,
+  sentFromPhone,
+  SendRefused,
   type AckInput,
   type RuleEnv,
   type SendInput,
@@ -76,6 +81,7 @@ export function applyReport(s: BenchState, input: BenchReportInput): { result: {
       ...(input.scope.touched ? { touched: [...input.scope.touched] } : {}),
     };
   s.open = input.open;
+  noteTurn(s, s.turn, input.turn, input.at);
   s.turn = input.turn;
   s.canMessage = input.canMessage;
   s.reason = input.canMessage ? null : (input.reason ?? BENCH_OFF_TEXT);
@@ -92,6 +98,15 @@ export function benchRefusal(s: BenchState): string | null {
 /** Add a message from Claude AI to the bench's Mac inbox. Always a change. */
 export function applyBenchSend(s: BenchState, send: SendInput): { seq: number; message: BenchMessage } {
   return addForMac<BenchMessage>(s, send, { bench: benchRef(s) });
+}
+
+/** Add a message from the iPhone. An ID that the bench has changes nothing. The caller checks benchRefusal for a new one. */
+export function applyBenchPhoneSend(s: BenchState, send: SendInput): { result: { seq: number; message: BenchMessage }; changed: boolean } {
+  const known = sentFromPhone<BenchMessage>(s, send.id);
+  if (known) return { result: known, changed: false };
+  const refusal = benchRefusal(s);
+  if (refusal) throw new SendRefused(refusal);
+  return { result: addFromPhone<BenchMessage>(s, send, { bench: benchRef(s) }, { bench: benchRef(s) }), changed: true };
 }
 
 /** The Mac took a bench message (or refused it with an error: then Claude AI gets a note). */
@@ -140,7 +155,7 @@ export function benchMemo(s: BenchState): BenchMemo {
     repo: s.bench.repo ?? null,
     ...(s.scope ? { scope: s.scope } : {}),
     open: s.open,
-    turn: s.turn,
+    turn: plainTurn(s.turn),
     canMessage: s.canMessage,
     reason: s.reason,
     stateAt: s.stateAt,

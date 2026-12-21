@@ -8,7 +8,10 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import type { ListedSpec, RelayConfigStore, SpecStore } from "../src/store/types.js";
 import type { ListFilter } from "../src/rules/specRules.js";
-import type { Message } from "../src/rules/types.js";
+import type { Message, Turn } from "../src/rules/types.js";
+import { readUpTo, threadKey, unreadOf, type ThreadRef } from "../src/rules/phoneRules.js";
+import { threadInfo } from "../src/rules/threadRules.js";
+import type { PluginRelayStore } from "../src/store/plugin/index.js";
 import { SpecDroppedError, SpecNotFoundError } from "../src/store/errors.js";
 import { specAddress } from "../src/store/address.js";
 import { pairCodeHash } from "../src/pairing.js";
@@ -342,5 +345,160 @@ export function runConformance(label: string, open: () => Promise<StoreUnderTest
     // The coordinator's message after the change: current.
     await specs.send(spec, { text: "How is it going?" });
     assert.equal((await specs.read(spec, 0, 0)).stale, false);
+  });
+}
+
+/** The relay stores of one storage: `open` gives a new relay on the same data. */
+export interface PhoneStorage {
+  open(): Promise<PluginRelayStore>;
+  clean(): Promise<void>;
+}
+
+const turn = (over: Partial<Turn> = {}): Turn => ({ turn: "working", needsYou: false, ...over });
+
+/**
+ * The phones, the threads, the cursors and the push state (the phone hub's
+ * part of the store), each with a close of the store and a new open.
+ */
+export function runPhoneConformance(label: string, storage: () => Promise<PhoneStorage>, skip: string | false = false): void {
+  const scenario = (name: string, fn: (s: PhoneStorage) => Promise<void>) =>
+    test(`${label}: ${name}`, { skip }, async () => {
+      const s = await storage();
+      try {
+        await fn(s);
+      } finally {
+        await s.clean();
+      }
+    });
+  const code = (text: string, ms = 60_000) => ({ hash: pairCodeHash(text), expiresAt: Date.now() + ms });
+
+  scenario("R10.S3: phones, threads, cursors and push state stay after a restart of the relay", async (s) => {
+    const spec = specAddress(repo(), "phone");
+    const ref: ThreadRef = { kind: "spec", ...spec };
+    const key = threadKey(ref);
+    let store = await s.open();
+    await store.phones.setCode(code("ABCD-EFGH-JKLM"));
+    assert.equal(await store.phones.codeValid(pairCodeHash("ABCD-EFGH-JKLM")), true);
+    const phone = await store.phones.pair(pairCodeHash("ABCD-EFGH-JKLM"), { hash: "hash-1", name: "iPhone" }, new Date());
+    assert.ok(phone);
+    assert.equal(await store.phones.pair(pairCodeHash("ABCD-EFGH-JKLM"), { hash: "hash-2", name: "Other" }, new Date()), null, "the code works once");
+
+    const message = (n: number) => ({ kind: "message", id: `m-${n}`, text: `Message ${n}`, t: `2026-12-20T10:0${n}:00Z` });
+    await store.specs.sync(spec, { lines: lines(1, 3, message), first: true, state: show("phone"), turn: turn() });
+    const open = await store.phones.thread(ref);
+    assert.deepEqual(open?.thread?.messages.map((m) => [m.seq, m.id]), [[1, "m-1"], [2, "m-2"], [3, "m-3"]]);
+    const info = threadInfo(open!.thread!);
+    await store.phones.update(phone.id, (p) => {
+      p.mutes = [key];
+      p.settings.messages = false;
+      p.push = { token: "aa".repeat(32), environment: "development" };
+      return readUpTo(p, key, info, 2);
+    });
+    await store.phones.setAreas([{ name: "Work", color: "blue", repos: [spec.repo!] }]);
+    await store.phones.setMacSeen(new Date("2026-12-20T21:02:00Z"));
+    await store.phones.setPushes({ needs: { [key]: { at: 5, done: true } }, messages: {} });
+    await store.close();
+
+    store = await s.open();
+    assert.equal(await store.phones.phoneOf("hash-1"), phone.id);
+    assert.equal(await store.phones.phoneOf("hash-2"), null);
+    const kept = (await store.phones.phones())[0];
+    assert.equal(kept.name, "iPhone");
+    assert.deepEqual(kept.mutes, [key]);
+    assert.deepEqual(kept.settings, { needsYou: true, messages: false });
+    assert.equal(kept.push?.environment, "development");
+    const again = await store.phones.thread(ref);
+    assert.deepEqual(again?.thread, open?.thread, "the thread is the same");
+    assert.equal(unreadOf(kept, key, threadInfo(again!.thread!)), 1);
+    assert.deepEqual((await store.phones.areas()).map((a) => a.name), ["Work"]);
+    assert.equal(await store.phones.macSeen(), "2026-12-20T21:02:00.000Z");
+    assert.deepEqual((await store.phones.pushes())?.needs, { [key]: { at: 5, done: true } });
+
+    assert.equal(await store.phones.remove(phone.id), true);
+    assert.equal(await store.phones.remove(phone.id), false);
+    assert.equal(await store.phones.phoneOf("hash-1"), null);
+    assert.equal(await store.phones.update(phone.id, () => true), null, "a late write does not make the phone again");
+    assert.deepEqual(await store.phones.phones(), []);
+    await store.close();
+  });
+
+  scenario("R5.S5, R5.S6: the same phone message two times gives one message, also at the same time and after a restart", async (s) => {
+    const spec = specAddress(repo(), "twice");
+    const ref: ThreadRef = { kind: "spec", ...spec };
+    let store = await s.open();
+    await store.specs.sync(spec, { lines: lines(1, 1), first: true, state: show("twice"), turn: turn() });
+    const send = () => store.specs.send(spec, { text: "Use the second one.", phone: { id: "6f1c2f0e-1f55-4c39-9a53-2d1f6a0f9b11" } });
+    const [a, b] = await Promise.all([send(), send()]);
+    assert.equal(a.seq, b.seq);
+    await store.close();
+    store = await s.open();
+    await send();
+    const state = await store.specs.state(spec);
+    assert.deepEqual(state?.mac.messages.map((m) => [m.from, m.via, m.text]), [["coordinator", "iphone", "Use the second one."]]);
+    assert.deepEqual(state?.coordinator.messages.map((m) => [m.from, m.text]), [["user", "Use the second one."]]);
+    await store.specs.ack(spec, a.seq);
+    await send();
+    const thread = (await store.phones.thread(ref))?.thread;
+    assert.deepEqual(thread?.messages.map((m) => [m.from, m.via, m.delivery]), [["user", "iphone", "delivered"]]);
+    await store.close();
+  });
+
+  scenario("a thread goes when its spec is gone or is made again, and a chat has a thread too", async (s) => {
+    const spec = specAddress(repo(), "back");
+    const ref: ThreadRef = { kind: "spec", ...spec };
+    const store = await s.open();
+    const message = (id: string) => () => ({ kind: "message", id, text: id, t: "2026-12-20T10:00:00Z" });
+    await store.phones.setCode(code("ABCD-EFGH-JKLM"));
+    const phone = (await store.phones.pair(pairCodeHash("ABCD-EFGH-JKLM"), { hash: "hash-1", name: "iPhone" }, new Date()))!;
+    await store.specs.sync(spec, { lines: lines(1, 1, message("old")), first: true, state: show("back"), turn: turn() });
+    const old = (await store.phones.thread(ref))!.thread!;
+    await store.phones.update(phone.id, (p) => {
+      p.mutes = [threadKey(ref)];
+      return readUpTo(p, threadKey(ref), threadInfo(old), 1);
+    });
+    await store.specs.gone(spec);
+    assert.equal(await store.phones.thread(ref), null);
+    assert.deepEqual((await store.phones.phone(phone.id))?.mutes, []);
+
+    // A new spec with the same slug: only its own messages.
+    await store.specs.sync(spec, { lines: lines(1, 1, message("new")), first: true, state: show("back", { createdAt: "2026-12-01T00:00:00Z" }), turn: turn() });
+    const made = (await store.phones.thread(ref))!.thread!;
+    assert.deepEqual(made.messages.map((m) => m.id), ["new"]);
+    assert.equal(unreadOf((await store.phones.phone(phone.id))!, threadKey(ref), threadInfo(made)), 1);
+
+    // Again another spec, and no gone frame came before it.
+    await store.specs.sync(spec, { lines: lines(2, 2, message("third")), first: true, state: show("back", { createdAt: "2026-12-02T00:00:00Z" }), turn: turn() });
+    assert.deepEqual((await store.phones.thread(ref))!.thread!.messages.map((m) => m.id), ["third"]);
+
+    const chat = { repoKey: "chat-dc33" };
+    await store.benches.report({ ...chat, scope: { name: "Wiring", kind: "chat", reach: 3, touched: ["dex"] }, open: true, turn: turn(), canMessage: true, reason: null });
+    await store.benches.sync(chat, [{ line: 1, event: { kind: "message", id: "c-1", text: "Hello" } }]);
+    await store.benches.send(chat, { text: "Is this the pin?", phone: { id: "0f1c2f0e-1f55-4c39-9a53-2d1f6a0f9b11" } });
+    const open = await store.phones.thread({ kind: "chat", ...chat });
+    assert.equal(open?.facts.title, "Wiring");
+    assert.deepEqual(open?.thread?.messages.map((m) => [m.id, m.delivery]), [["c-1", null], ["0f1c2f0e-1f55-4c39-9a53-2d1f6a0f9b11", "waiting"]]);
+    await store.close();
+  });
+
+  scenario("the first fill of 30 specs from before the update", async (s) => {
+    const r = repo();
+    const store = await s.open();
+    const specs = Array.from({ length: 30 }, (_, n) => specAddress(r, `fill-${n}`));
+    const message = (n: number) => ({ kind: "message", id: `m-${n}`, text: "x".repeat(2000), t: "2026-12-20T10:00:00Z" });
+    await Promise.all(specs.map((spec) => store.specs.sync(spec, { lines: lines(1, 20, message), first: true, state: show(spec.slug), turn: turn() })));
+    // The threads go, as if the relay before the update wrote the specs.
+    const threads = await store.client.state.listAll({ collection: "threads", filter: {}, withValues: false, pageSize: 100 });
+    await Promise.all(threads.map(async ({ key }) => {
+      const doc = await store.client.state.get({ collection: "threads", key });
+      if (doc.exists) await store.client.state.delete({ collection: "threads", key, expectedVersion: doc.version });
+    }));
+    const start = Date.now();
+    const mine = await eventually(async () => {
+      const all = (await store.phones.threads()).filter((t) => t.facts.repos[0] === r);
+      return all.length === 30 ? all : null;
+    });
+    console.log(`# first fill of 30 threads (${label}): ${Date.now() - start} ms`);
+    assert.ok(mine.every((t) => t.thread?.messages.length === 20));
+    await store.close();
   });
 }

@@ -17,6 +17,12 @@ export const CLOSED_SPECS = "closed-specs";
 export const BENCHES = "benches";
 /** The old name of the benches collection. The store reads it and never writes it. */
 export const LEGACY_DESKS = "desks";
+/** One document for each paired iPhone: its name, push token, settings, mutes, cursors and notices. */
+export const PHONES = "phones";
+/** One document for each spec or chat with messages: the thread of the iPhone app. */
+export const THREADS = "threads";
+/** The documents of the phone hub: the paired phones with the live code, the areas, the Mac's last contact, and the pushes. */
+export const PHONE_RELAY = "phone-relay";
 export const CONFIG_COLLECTION = "relay";
 export const CONFIG_KEY = "config";
 

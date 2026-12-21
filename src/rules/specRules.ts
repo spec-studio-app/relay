@@ -17,6 +17,7 @@ import {
   referencesOf,
   isStale,
   lastMessageAt,
+  noteTurn,
   mirrorFields,
   statusChange,
   unreadForCoordinator,
@@ -30,10 +31,13 @@ import {
   ackMac,
   addForCoordinator as addToCoordinatorInbox,
   addForMac,
+  addFromPhone,
   addSessionMessage,
   bounceMacMessages as bounceInbox,
   collectMessages,
   hasCoordinatorMessage,
+  sentFromPhone,
+  SendRefused,
   type AckInput,
   type Origin,
   type RuleEnv,
@@ -163,6 +167,24 @@ export function bounceMacMessages(s: SpecWorkflowState, reason: string, at: stri
 
 /** Apply a sync batch: skip the lines the spec has, keep the first-sync rules. */
 export function applySync(s: SpecWorkflowState, sync: SyncInput, env: RuleEnv): { result: SyncResult; changed: boolean } {
+  const before = turnOf(s);
+  const out = applyLines(s, sync, env);
+  if (out.changed) noteTurn(s, before, turnOf(s), sync.at);
+  return out;
+}
+
+/** The turn of the spec, with the question of the app's turn. */
+function turnOf(s: SpecWorkflowState): Turn | null {
+  return s.turn ?? effectiveTurn(null, s.state);
+}
+
+/** The spec is another one from here on: its thread on the iPhone starts again with the next message. */
+function startThreadAgain(s: SpecWorkflowState): void {
+  s.epoch = (s.epoch ?? 0) + 1;
+  s.threadFrom = s.coordinator.nextSeq;
+}
+
+function applyLines(s: SpecWorkflowState, sync: SyncInput, env: RuleEnv): { result: SyncResult; changed: boolean } {
   const lines = syncLines(sync);
   // A single-line input of wire version 2, from a history written before
   // version 3: it keeps the old rules, so its replay stays the same.
@@ -173,6 +195,7 @@ export function applySync(s: SpecWorkflowState, sync: SyncInput, env: RuleEnv): 
     // spec, or the folder came back). Start it as a new spec. The store sees
     // that the run is no longer finished, so the grace period ends.
     bounceMacMessages(s, RECREATED_TEXT, sync.at, env);
+    startThreadAgain(s);
     s.finished = false;
     s.dropped = false;
     // A frame with no state keeps the run's last one (the folder of a
@@ -187,6 +210,9 @@ export function applySync(s: SpecWorkflowState, sync: SyncInput, env: RuleEnv): 
     s.lastStatusAt = null;
     s.lastStatusLine = null;
     s.lastMessageLine = null;
+  } else if (typeof s.state?.createdAt === "string" && typeof sync.state?.createdAt === "string" && s.state.createdAt !== sync.state.createdAt) {
+    // The Mac made the spec again, and the relay did not see that the old one ended.
+    startThreadAgain(s);
   }
   const fresh = lines.filter((l) => l.line > s.line);
   if (fresh.length === 0) {
@@ -233,6 +259,23 @@ export function checkSend(s: SpecWorkflowState): void {
   if (s.dropped) throw new Error(DROPPED_TEXT);
 }
 
+/** The refusal of a phone message to a spec that shipped. */
+export const FINISHED_TEXT = "The spec is finished.";
+
+/**
+ * Add a message from the iPhone. An ID that the spec has changes nothing: the
+ * phone sends a message again when it did not get the answer.
+ */
+export function applyPhoneSend(s: SpecWorkflowState, send: SendInput): { result: { seq: number; message: Message }; changed: boolean } {
+  const known = sentFromPhone<Message>(s, send.id);
+  if (known) return { result: known, changed: false };
+  if (s.dropped) throw new SendRefused(DROPPED_TEXT);
+  if (s.finished) throw new SendRefused(FINISHED_TEXT);
+  const sent = addFromPhone<Message>(s, send, { spec: specRef(s), stage: "" }, specOrigin(s));
+  s.lastSentAt = send.at;
+  return { result: sent, changed: true };
+}
+
 /** Add a message from Claude AI to the Mac inbox. Always a change. */
 export function applySend(s: SpecWorkflowState, send: SendInput): { seq: number; message: Message } {
   const sent = addForMac<Message>(s, send, { spec: specRef(s), stage: "" });
@@ -258,8 +301,10 @@ export function applyState(
   stateOnFinished: () => boolean,
 ): { result: { applied: boolean }; changed: boolean } {
   if (s.dropped || (s.finished && !stateOnFinished())) return { result: { applied: false }, changed: false };
+  const before = turnOf(s);
   s.state = input.state;
   s.turn = input.turn;
+  noteTurn(s, before, turnOf(s), input.at);
   // The age that offline reads show is the age of this state.
   s.syncedAt = input.at;
   return { result: { applied: true }, changed: true };

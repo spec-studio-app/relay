@@ -28,6 +28,12 @@ export interface InboxMessage {
   replyTo?: string;
   attachments?: Attachment[];
   createdAt: string;
+  /** The user wrote the message on the paired iPhone. Only the phone hub sets it. */
+  via?: "iphone";
+  /** The ID of the session's question that the message answers. Only with `via`. */
+  answers?: string;
+  /** The text of that question, for a question that is gone when the message comes. */
+  answersText?: string;
 }
 
 /** A message of a spec. */
@@ -51,6 +57,47 @@ export interface Inboxes<M extends InboxMessage = InboxMessage> {
 export interface Turn {
   turn: string;
   needsYou: boolean;
+  /** What the session waits for in the terminal. Missing when it does not wait, or from an older app. */
+  wait?: "question" | "permission";
+  /** The question that is open in the terminal. */
+  question?: OpenQuestion;
+  /** The time of the last change of the turn, from the app. */
+  since?: string;
+}
+
+/** A question of the session with its options, as the agent sends it (docs/phone-wire.md). */
+export interface OpenQuestion {
+  id: string;
+  questions: Array<{ header: string; question: string; multiSelect: boolean; options: Array<{ label: string; description: string }> }>;
+}
+
+/** What a spec and a bench keep about their turn, for the iPhone app. */
+export interface TurnMemory {
+  /** The relay's time when it first saw the turn of now. For an app that sends no `since`. */
+  turnAt?: string;
+  /** The newest questions of the session, with their text: a late answer still names its question. */
+  questions?: Array<{ id: string; text: string }>;
+}
+
+/** The session's newest questions that the relay keeps for each spec and bench. */
+export const QUESTIONS_KEEP = 5;
+
+/** The text of a question: the text of each of its parts, one on each line. */
+export function questionText(question: OpenQuestion): string {
+  return question.questions.map((q) => q.question).join("\n");
+}
+
+/** Keep the time of a new turn and the text of a new question. `before` is the turn before the change. */
+export function noteTurn(memory: TurnMemory, before: Turn | null, after: Turn | null, at: string): void {
+  if (before?.turn !== after?.turn || before?.needsYou !== after?.needsYou) memory.turnAt = at;
+  const question = after?.question;
+  if (!question || memory.questions?.some((q) => q.id === question.id)) return;
+  memory.questions = [...(memory.questions ?? []), { id: question.id, text: questionText(question) }].slice(-QUESTIONS_KEEP);
+}
+
+/** The turn as the MCP tools and the lists show it: its kind and whether it needs the user. */
+export function plainTurn(turn: Turn | null): Turn | null {
+  return turn ? { turn: turn.turn, needsYou: turn.needsYou } : null;
 }
 
 export interface ActivityLine {
@@ -69,7 +116,7 @@ export interface MirrorFields {
   loop: unknown | null;
 }
 
-export interface SpecWorkflowState {
+export interface SpecWorkflowState extends TurnMemory {
   deployId: string;
   spec: SpecAddress;
   /** The last `studio show --json` of the spec. */
@@ -112,6 +159,10 @@ export interface SpecWorkflowState {
    * read stay valid and late updates still apply.
    */
   graceMs?: number;
+  /** It goes up each time the spec starts again with the same slug: the thread of the iPhone app then starts again too. */
+  epoch?: number;
+  /** The first seq of the coordinator inbox that belongs to this start of the spec (missing: all). */
+  threadFrom?: number;
 }
 
 /** A finished spec's workflow ends this long after its last update. */
@@ -209,7 +260,7 @@ export function isPaused(state: Record<string, unknown> | null): boolean {
  * relay's tools pass it.
  */
 export function effectiveTurn(turn: Turn | null, state: Record<string, unknown> | null, archived = false): Turn | null {
-  if (turn) return archived && turn.needsYou ? { turn: turn.turn, needsYou: false } : turn;
+  if (turn) return { turn: turn.turn, needsYou: turn.needsYou && !archived };
   if (!state) return archived ? { turn: "archived", needsYou: false } : null;
   const { stage, status } = mirrorFields(state);
   if (stage === "merged") return { turn: "merged", needsYou: false };
@@ -474,7 +525,7 @@ export interface BenchReport {
  * two inboxes. No spec state and no activity events. A bench record lives as
  * long as the relay.
  */
-export interface BenchState extends Inboxes<BenchMessage> {
+export interface BenchState extends Inboxes<BenchMessage>, TurnMemory {
   deployId: string;
   bench: BenchAddress;
   /** The name, kind and reach of a scope bench, from the Mac's last report. A repo bench has none. */
