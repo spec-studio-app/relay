@@ -571,7 +571,7 @@ export class PluginSpecStore implements SpecStore {
 
   async refresh(spec: SpecRef, input: Omit<StateInput, "at">): Promise<boolean> {
     try {
-      const result = await this.change(spec, (s) => applyState(s, { ...input, at: this.env.now() }, () => true));
+      const result = await this.change(spec, (s) => applyState(s, { ...input, at: this.env.now() }, () => true, this.env));
       return result.applied;
     } catch (error) {
       if (error instanceof SpecClosingError || error instanceof SpecNotFoundError) return false;

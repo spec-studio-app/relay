@@ -73,8 +73,11 @@ interface Session {
   ready: boolean;
   /** The rows as they went out last, by thread. */
   rows: Map<string, string>;
-  /** The thread on the screen. `sent`: the thread frame went out. `wait`: the wait that went out last. */
-  open: { thread: string; sent: boolean; wait: string } | null;
+  /**
+   * The thread on the screen. `sent`: the thread frame went out. `wait`: the
+   * wait that went out last. `gone`: the spec left the relay after that.
+   */
+  open: { thread: string; sent: boolean; wait: string; gone?: boolean } | null;
   /** The frames of one phone apply in order. */
   chain: Promise<void>;
 }
@@ -547,8 +550,10 @@ export class PhoneHub {
       if (!s.ready) continue;
       this.row(s, change.thread, change.shipped);
       if (s.open?.thread !== change.thread || !s.open.sent) continue;
-      if (change.entry && change.all) {
-        this.thread(s, change.entry, change.all);
+      if (!change.entry) s.open.gone = true;
+      else if (change.all || s.open.gone) {
+        // The messages on the screen have another order, or they are from an old spec with this slug.
+        this.thread(s, change.entry, change.all ?? change.messages);
         continue;
       }
       for (const message of change.messages) this.send(s, { type: "message", thread: change.thread, message });

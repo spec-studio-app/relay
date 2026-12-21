@@ -190,7 +190,7 @@ export type PhoneChange =
       shipped: boolean;
       /** The new messages, and the ones with a new delivery. */
       messages: ThreadMessage[];
-      /** All messages of the thread, in the place of the ones that a phone has: known messages got a new seq. */
+      /** All messages of the thread, in the place of the ones that a phone has: known messages got a new seq, or the spec was made again. */
       all?: ThreadMessage[];
       /** The thread's seqs. Missing: they did not change. */
       info?: ThreadInfo | null;

@@ -18,6 +18,8 @@ export interface RuleEnv {
   newId(): string;
   /** The time now, as ISO 8601. */
   now(): string;
+  /** True for an old workflow: its history must replay with the rules that wrote it. */
+  oldHistory?: true;
 }
 
 /** The fields of a message that tell where it belongs (a spec and its stage, or a bench). */

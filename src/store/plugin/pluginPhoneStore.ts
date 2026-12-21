@@ -41,6 +41,9 @@ interface PhoneDoc<T> {
   state: T;
 }
 
+/** A merge that is in the store. `again`: the spec was made again, so the old messages are gone. */
+type Merged = MergeResult & { again: boolean };
+
 /** How many threads the first fill brings up to date at the same time. */
 const FILL_AT_ONCE = 8;
 
@@ -237,14 +240,14 @@ export class PluginPhoneStore implements PhoneStore {
   }
 
   /** Tell a change of a thread, in the thread's queue: older facts never come after newer ones. */
-  private tell(facts: Facts, merged: MergeResult | null): void {
+  private tell(facts: Facts, merged: Merged | null): void {
     this.emit({
       type: "thread",
       thread: facts.thread,
       facts,
       shipped: facts.shipped,
       messages: merged?.changed ?? [],
-      ...(merged?.reordered ? { all: merged.thread?.messages ?? [] } : {}),
+      ...(merged?.reordered || merged?.again ? { all: merged.thread?.messages ?? [] } : {}),
       ...(merged ? { info: merged.thread ? threadInfo(merged.thread) : null } : {}),
       made: merged?.made ?? false,
     });
@@ -266,7 +269,7 @@ export class PluginPhoneStore implements PhoneStore {
    * the read of the state; a removal comes after the write that causes it. So an
    * older state never brings back a thread that is gone.
    */
-  private async merge(thread: string, source: ThreadSource): Promise<MergeResult> {
+  private async merge(thread: string, source: ThreadSource): Promise<Merged> {
     let again = false;
     const result = await this.change<ThreadState, MergeResult>(THREADS, thread, (old) => {
       const merged = mergeThread(old, source, { deployId: this.o.deployId, thread }, randomUUID);
@@ -275,8 +278,8 @@ export class PluginPhoneStore implements PhoneStore {
       return { ...(merged.changed.length > 0 ? { state: merged.thread } : {}), result: merged };
     });
     // The spec was made again: the phones' marks belong to the old one.
-    if (again) await this.forgetMarks(thread);
-    return result;
+    if (again) await this.forgetMarks(thread).catch(() => this.o.log({ event: "phone_marks_remove_failed" }));
+    return { ...result, again };
   }
 
   private async forgetMarks(thread: string): Promise<void> {
@@ -299,7 +302,7 @@ export class PluginPhoneStore implements PhoneStore {
       if (!facts) return null;
       const merged = await this.merge(key, state);
       // This merge can be the first one that sees a message: after a merge that failed, or before the one of the write.
-      if (merged.changed.length > 0) this.tell(facts, merged);
+      if (merged.changed.length > 0 || merged.again) this.tell(facts, merged);
       return { facts, thread: merged.thread };
     });
   }

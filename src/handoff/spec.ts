@@ -80,7 +80,7 @@ export async function specWorkflow(input: SpecWorkflowState): Promise<void> {
   // A start input copied from another spec's workflow: end at once.
   if (workflowInfo().workflowId !== specWorkflowId(s.deployId, s.spec.repoKey, s.spec.slug)) return;
   let updates = 0;
-  const env: RuleEnv = { newId: () => uuid4(), now: () => new Date().toISOString() };
+  const env: RuleEnv = { newId: () => uuid4(), now: () => new Date().toISOString(), oldHistory: true };
 
   const publish = () => {
     const memo = specMemo(s);

@@ -224,6 +224,34 @@ test("R2.S3: two state changes during the load of the relay do not hide the unre
   }
 });
 
+test("a spec that is made again with the same slug clears the open thread, also before its first message", { skip }, async () => {
+  await withRelay(async ({ h, t }) => {
+    const agent = await mac(t.base);
+    await syncSpec(agent, "s", { lines: [say(1, "old")] });
+    const { phone } = await openPhone(t.base);
+    phone.send({ type: "open", thread: key("s") });
+    assert.equal((await phone.next("thread")).messages.length, 1);
+    phone.send({ type: "send", id: randomUUID(), thread: key("s"), text: "For the old spec" });
+    await phone.next("sent");
+    const spec = { repoKey: specAddress(REPO, "s").repoKey, slug: "s" };
+    // The state frame is the first news of the new spec: no gone frame came.
+    const second = show("s", { createdAt: "2026-12-02T00:00:00Z" });
+    agent.send({ type: "state", spec, state: second, turn: working });
+    assert.deepEqual((await phone.next("thread")).messages, []);
+    assert.equal((await h.mirror.state(spec))?.mac.messages.length, 0, "the new spec does not get a message for the old one");
+    agent.send({ type: "sync", spec, lines: [say(2, "second")], state: second, turn: working });
+    assert.equal((await phone.next("message", (f) => f.message.from === "session")).message.id, "second");
+
+    // The old spec goes, and a new one comes.
+    agent.send({ type: "gone", spec });
+    await phone.next("row-gone");
+    await syncSpec(agent, "s", { lines: [say(1, "third")], state: show("s", { createdAt: "2026-12-03T00:00:00Z" }) });
+    assert.deepEqual((await phone.next("thread")).messages.map((m: Frame) => m.id), ["third"]);
+    await phone.close();
+    await agent.close();
+  });
+});
+
 test("R3.S3: a read on the phone changes nothing for Claude AI", { skip }, async () => {
   await withRelay(async ({ h, t }) => {
     const { phone } = await openPhone(t.base);

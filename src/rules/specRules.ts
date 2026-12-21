@@ -185,6 +185,19 @@ function startThreadAgain(s: SpecWorkflowState): void {
   s.threadFrom = s.coordinator.nextSeq;
 }
 
+/**
+ * The Mac made the spec again, and the relay did not see that the old one
+ * ended: the new state has another createdAt. The messages that wait were for
+ * the old spec.
+ */
+function noteMadeAgain(s: SpecWorkflowState, state: Record<string, unknown> | null | undefined, at: string, env: RuleEnv): void {
+  const was = s.state?.createdAt;
+  const now = state?.createdAt;
+  if (typeof was !== "string" || typeof now !== "string" || was === now) return;
+  if (!env.oldHistory) bounceMacMessages(s, RECREATED_TEXT, at, env);
+  startThreadAgain(s);
+}
+
 function applyLines(s: SpecWorkflowState, sync: SyncInput, env: RuleEnv): { result: SyncResult; changed: boolean } {
   const lines = syncLines(sync);
   // A single-line input of wire version 2, from a history written before
@@ -211,9 +224,8 @@ function applyLines(s: SpecWorkflowState, sync: SyncInput, env: RuleEnv): { resu
     s.lastStatusAt = null;
     s.lastStatusLine = null;
     s.lastMessageLine = null;
-  } else if (typeof s.state?.createdAt === "string" && typeof sync.state?.createdAt === "string" && s.state.createdAt !== sync.state.createdAt) {
-    // The Mac made the spec again, and the relay did not see that the old one ended.
-    startThreadAgain(s);
+  } else {
+    noteMadeAgain(s, sync.state, sync.at, env);
   }
   const fresh = lines.filter((l) => l.line > s.line);
   if (fresh.length === 0) {
@@ -300,9 +312,12 @@ export function applyState(
   s: SpecWorkflowState,
   input: StateInput,
   stateOnFinished: () => boolean,
+  /** Missing for an old workflow, whose history has no such change. */
+  env?: RuleEnv,
 ): { result: { applied: boolean }; changed: boolean } {
   if (s.dropped || (s.finished && !stateOnFinished())) return { result: { applied: false }, changed: false };
   const before = turnOf(s);
+  if (env) noteMadeAgain(s, input.state, input.at, env);
   s.state = input.state;
   s.turn = input.turn;
   noteTurn(s, before, turnOf(s), input.at);

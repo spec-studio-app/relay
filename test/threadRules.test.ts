@@ -107,6 +107,26 @@ test("R3: a message of the session that comes late goes before the newer replies
   assert.deepEqual(answered.thread!.messages.slice(-2).map((m) => [m.seq, m.id]), [[10, "ai"], [11, "answer"]]);
 });
 
+test("a spec that is made again starts with an empty thread, and a message for the old spec goes back", () => {
+  const again = state({ createdAt: "2026-12-01T00:00:00Z" });
+  const news: Record<string, (s: SpecWorkflowState) => void> = {
+    "a state frame": (s) => void applyState(s, { state: again, turn: null, at: env.now() }, () => true, env),
+    "a sync frame": (s) => void applySync(s, { lines: [], state: again, turn: null, at: env.now() }, env),
+  };
+  for (const [name, come] of Object.entries(news)) {
+    const s = spec();
+    applySync(s, { lines: [say(1, "old", "2026-12-20T10:00:00Z")], first: true, state: state(), turn: null, at: env.now() }, env);
+    applyPhoneSend(s, { id: "p1", text: "One", at: "2026-12-20T10:01:00Z", phone: {} });
+    const old = merge(null, s).thread;
+    come(s);
+    assert.deepEqual(s.mac.messages, [], name);
+    assert.match(s.coordinator.messages.at(-1)!.text, /made again on the Mac/, name);
+    assert.equal(merge(old, s).thread, null, name);
+    applySync(s, { lines: [say(2, "new", "2026-12-20T10:02:00Z")], at: env.now() }, env);
+    assert.deepEqual(merge(old, s).thread!.messages.map((m) => m.id), ["new"], name);
+  }
+});
+
 test("a thread keeps its newest 200 messages and at most 1 MB, and a removed message does not come back", () => {
   const s = spec();
   let thread: ThreadState | null = null;
