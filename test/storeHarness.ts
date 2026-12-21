@@ -126,7 +126,7 @@ export async function harness(
         testAgentPaired = true;
       }
       return startRelay({
-        agentBackend: storeAgentBackend({ specs: store.specs, benches: store.benches, config: store.config, attachments, identity: () => store.identity() }),
+        agentBackend: storeAgentBackend({ specs: store.specs, benches: store.benches, config: store.config, attachments, identity: () => store.identity(), phones: store.phones }),
         offline: new OfflineTools({ specs: store.specs, benches: store.benches, config: store.config }),
         oauthStore: storeOAuthStore(store.config),
         mcpBodyLimit: mcpBodyLimit(maxBytes),

@@ -5,7 +5,7 @@ import type { OAuthStore } from "../oauth.js";
 import type { AgentBackend } from "../backend.js";
 import type { Attachments } from "../attachments.js";
 import type { BenchAddress, BenchMessage, Message, SpecAddress, StoredClient } from "../rules/types.js";
-import type { BenchStore, RelayConfigStore, SpecStore, StoreIdentity } from "./types.js";
+import type { BenchStore, PhoneStore, RelayConfigStore, SpecStore, StoreIdentity } from "./types.js";
 import { repoKeyOf } from "./address.js";
 
 /** The OAuth provider's store in the relay's config store (R9.S4 of studio-relay). */
@@ -33,6 +33,8 @@ export function storeAgentBackend(deps: {
   benches?: BenchStore;
   /** The store's plugin and storeId (the plugin store). Without it the relay refuses linesInStore frames. */
   identity?: () => StoreIdentity | null;
+  /** The iPhones. Without it the relay does not say that it has a phone hub. */
+  phones?: Pick<PhoneStore, "setAreas">;
 }): AgentBackend {
   const benches = deps.benches;
   const identity = deps.identity;
@@ -79,6 +81,7 @@ export function storeAgentBackend(deps: {
           },
         }
       : {}),
+    ...(deps.phones ? { areas: (areas) => deps.phones!.setAreas(areas) } : {}),
     uploadUrl: (spec, filename, contentType, size) => deps.attachments.uploadUrl(spec, filename, contentType, size),
     downloadUrl: (objectKey) => deps.attachments.downloadUrl(objectKey),
     verifyAgent: (hash) => deps.config.verifyAgent(hash),

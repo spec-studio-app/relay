@@ -96,6 +96,14 @@
 //     The relay keeps the list and its time, and replaces it with each newer
 //     list. A frame with no "archivedRepos" keeps the last list. With no list
 //     (an older app), the relay counts no repo as archived.
+// The iPhone app (docs/phone-wire.md; the wire version stays 3). The welcome
+// says "phones": true when the relay has a phone store. Only then the agent
+// sends "wait", "question" and "since" in each turn, and
+//   agent -> relay: {"type":"areas","areas":[{"name","color","repos":["<path>",...]}]}
+//     after the welcome and at each change. No answer, or an "error" frame.
+// A message that the user wrote on the iPhone is a normal message (or
+// bench-message) from "coordinator", with "via":"iphone" and, for an answer to
+// a question, "answers":"<question ID>" and "answersText":"<its text>".
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
@@ -103,7 +111,8 @@ import { WebSocketServer, WebSocket } from "ws";
 import type { Logger } from "./log.js";
 import type { AgentBackend } from "./backend.js";
 import { INCOMPATIBLE_CLOSE_CODE, MIN_APP_VERSION_FOR_WIRE, RELAY_VERSION, SUPPORTED_WIRES, WIRE_VERSION } from "./version.js";
-import type { BenchAddress, BenchMessage, BenchReport, Message, SpecAddress } from "./rules/types.js";
+import type { BenchAddress, BenchMessage, BenchReport, Message, OpenQuestion, SpecAddress, Turn } from "./rules/types.js";
+import { AREA_COLORS, type Area } from "./rules/phoneRules.js";
 import { BENCH_ARCHIVED_TEXT, BENCH_GONE_TEXT, SCOPE_BENCH_GONE_TEXT } from "./rules/types.js";
 import { repoKeyOf, scopeKindOf } from "./store/address.js";
 import { StoreUnavailableError } from "./store/errors.js";
@@ -196,7 +205,7 @@ interface StateEntry {
   ws: WebSocket;
   spec: SpecAddress;
   state: Record<string, unknown>;
-  turn: { turn: string; needsYou: boolean } | null;
+  turn: Turn | null;
   timer?: NodeJS.Timeout;
 }
 
@@ -247,7 +256,16 @@ function shownVersion(version: string | null): string {
   return /^\d/.test(version) ? `v${version}` : version;
 }
 
+/** What the phone hub hears from the agent hub. */
+export interface AgentListener {
+  /** The Mac connected or disconnected. A new connection in place of an old one is no change. */
+  mac(online: boolean): void;
+  /** The relay kept a new list of archived repos. */
+  archived(repos: string[]): void;
+}
+
 export class AgentHub {
+  private readonly agentListeners = new Set<AgentListener>();
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 8 * 1024 * 1024 });
   private readonly startedAt: Date;
   private socket: WebSocket | null = null;
@@ -286,6 +304,15 @@ export class AgentHub {
 
   get connected(): boolean {
     return this.socket !== null && this.socket.readyState === WebSocket.OPEN;
+  }
+
+  /** The time of the Mac's last contact since the relay started, or null. */
+  get lastSeenAt(): Date | null {
+    return this.lastSeen;
+  }
+
+  listen(listener: AgentListener): void {
+    this.agentListeners.add(listener);
   }
 
   /** The text for a call that cannot reach the Mac. */
@@ -371,6 +398,7 @@ export class AgentHub {
     this.socket = ws;
     this.touch();
     this.options.log({ event: "agent_connected", replaced: previous !== null });
+    if (!previous) for (const listener of this.agentListeners) listener.mac(true);
     if (previous) {
       previous.close(4000, "replaced by a new agent connection");
     }
@@ -404,6 +432,7 @@ export class AgentHub {
       if (this.socket === ws) {
         this.socket = null;
         this.options.log({ event: "agent_disconnected" });
+        for (const listener of this.agentListeners) listener.mac(false);
       }
       this.failPending(ws);
     });
@@ -487,6 +516,10 @@ export class AgentHub {
     }
     if (m.type === "benches") {
       this.benchesFrame(ws, m);
+      return;
+    }
+    if (m.type === "areas") {
+      this.areasFrame(ws, m);
       return;
     }
     if (m.type === "bench-delivered") {
@@ -597,6 +630,7 @@ export class AgentHub {
       relayVersion: this.options.relayVersion ?? RELAY_VERSION,
       wires: [...SUPPORTED_WIRES],
       ...(backend.benches ? { benches: true, scopeBenches: true, chats: true } : {}),
+      ...(backend.areas ? { phones: true } : {}),
       ...(this.storeOf(backend) ? { store: this.storeOf(backend) } : {}),
     });
     const repos = Array.isArray(m.repos) ? m.repos.filter((r): r is string => typeof r === "string") : [];
@@ -753,8 +787,28 @@ export class AgentHub {
     this.chain(ARCHIVED_CHAIN_KEY, async () => {
       try {
         await backend.archivedRepos!(repos, at);
+        for (const listener of this.agentListeners) listener.archived(repos);
       } catch {
         this.options.log({ event: "archived_repos_failed" });
+      }
+    });
+  }
+
+  /** The agent's areas frame: keep the areas, for the colors on the iPhone. The writes apply in frame order. */
+  private areasFrame(ws: WebSocket, m: Record<string, unknown>): void {
+    const save = this.options.backend?.areas;
+    const areas = parseAreas(m.areas);
+    const refused = this.notWelcomed(ws) ?? (!save ? "The relay has no phone hub." : !areas ? "The areas frame is not valid." : null);
+    if (!save || !areas || refused !== null) {
+      this.refuse(ws, "areas", refused ?? "The areas frame is not valid.");
+      return;
+    }
+    this.chain(AREAS_CHAIN_KEY, async () => {
+      try {
+        await save(areas);
+      } catch {
+        this.options.log({ event: "areas_failed" });
+        this.send(ws, { type: "error", frame: "areas", text: "The relay cannot save the areas now." });
       }
     });
   }
@@ -1303,6 +1357,25 @@ export const MAX_ARCHIVED_REPOS = 1000;
 /** The chain key of the archived repos list: no spec or bench key can be this. */
 const ARCHIVED_CHAIN_KEY = "archived-repos";
 
+/** The chain key of the areas: no spec or bench key can be this. */
+const AREAS_CHAIN_KEY = "areas";
+
+/** The most areas that one frame may carry. */
+export const MAX_AREAS = 200;
+
+/** The areas of a frame. A color that the relay does not know becomes null. Null when the list breaks a rule. */
+export function parseAreas(value: unknown): Area[] | null {
+  if (!Array.isArray(value) || value.length > MAX_AREAS) return null;
+  const out: Area[] = [];
+  for (const item of value) {
+    if (!isObject(item) || typeof item.name !== "string" || !Array.isArray(item.repos)) return null;
+    const repos = parseArchivedRepos(item.repos);
+    if (!repos) return null;
+    out.push({ name: cutName(item.name, MAX_BENCH_NAME), color: typeof item.color === "string" && AREA_COLORS.has(item.color) ? item.color : null, repos });
+  }
+  return out;
+}
+
 /** The "archivedRepos" of a frame: a list of repo paths. Null when it breaks a rule. */
 export function parseArchivedRepos(value: unknown): string[] | null {
   if (!Array.isArray(value) || value.length > MAX_ARCHIVED_REPOS) return null;
@@ -1326,9 +1399,40 @@ function wireSpec(spec: SpecAddress, withRepo = false): SpecAddress {
   return { repoKey: spec.repoKey, slug: spec.slug, ...(withRepo && spec.repo ? { repo: spec.repo } : {}) };
 }
 
-function parseTurn(value: unknown): { turn: string; needsYou: boolean } | null {
+/** A turn, with the wait, the question and the time from an app that sends them. A field that is not valid counts as missing. */
+export function parseTurn(value: unknown): Turn | null {
   if (!isObject(value) || typeof value.turn !== "string") return null;
-  return { turn: value.turn, needsYou: value.needsYou === true };
+  const question = parseQuestion(value.question);
+  return {
+    turn: value.turn,
+    needsYou: value.needsYou === true,
+    ...(value.wait === "question" || value.wait === "permission" ? { wait: value.wait } : {}),
+    ...(question ? { question } : {}),
+    ...(typeof value.since === "string" && value.since.length <= 40 && !Number.isNaN(Date.parse(value.since)) ? { since: value.since } : {}),
+  };
+}
+
+/** The most parts of a question, the most options of a part, and the longest text of each. */
+const MAX_QUESTIONS = 10;
+const MAX_OPTIONS = 20;
+const MAX_QUESTION_TEXT = 4000;
+
+function parseQuestion(value: unknown): OpenQuestion | null {
+  if (!isObject(value) || typeof value.id !== "string" || !value.id || value.id.length > 200 || !Array.isArray(value.questions)) return null;
+  const text = (v: unknown) => (typeof v === "string" ? cutName(v, MAX_QUESTION_TEXT) : "");
+  const questions = value.questions
+    .slice(0, MAX_QUESTIONS)
+    .filter(isObject)
+    .map((q) => ({
+      header: text(q.header),
+      question: text(q.question),
+      multiSelect: q.multiSelect === true,
+      options: (Array.isArray(q.options) ? q.options : [])
+        .slice(0, MAX_OPTIONS)
+        .filter(isObject)
+        .map((o) => ({ label: text(o.label), description: text(o.description) })),
+    }));
+  return questions.length > 0 ? { id: value.id, questions } : null;
 }
 
 /** The most lines that one sync frame may carry. The agent sends at most 200. */

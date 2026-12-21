@@ -3,6 +3,7 @@
 import type { Attachments, UploadUrlAnswer } from "./attachments.js";
 import type { SyncInput, SyncResult } from "./rules/specRules.js";
 import type { StoreIdentity, StoreSyncInput } from "./store/types.js";
+import type { Area } from "./rules/phoneRules.js";
 import type { BenchSyncLine, BenchSyncResult } from "./rules/benchRules.js";
 import type { BenchAddress, BenchMessage, BenchReport, Message, SpecAddress, Turn } from "./rules/types.js";
 
@@ -55,6 +56,8 @@ export interface AgentBackend {
   downloadUrl(objectKey: string): Promise<string | null>;
   /** Every message that waits for the Mac, in seq order per spec. */
   pendingForMac(): Promise<Array<{ spec: SpecAddress; message: Message }>>;
+  /** The agent's areas frame. Without it the relay does not say that it has a phone hub. */
+  areas?(areas: Area[]): Promise<void>;
   /** The benches. Without it the relay does not say that it knows benches. */
   benches?: BenchBackend;
 }

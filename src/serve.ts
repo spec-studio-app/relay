@@ -68,6 +68,7 @@ export async function serve(
       config: gate.config,
       attachments,
       identity: () => gate.identity(),
+      phones: gate.phones,
     }),
     offline: new OfflineTools({ specs: gate.specs, benches: gate.benches, config: gate.config }),
     oauthStore: storeOAuthStore(gate.config),
