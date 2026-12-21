@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { parseAreas, parseTurn } from "../src/agent.js";
 import { specAddress } from "../src/store/address.js";
 import { AGENT_SECRET, callTool, connectAgent, signIn } from "./helpers.js";
+import { connectPhone, pairPhone } from "./phoneClient.js";
 import { eventually, harness, skipWithoutBundled } from "./storeHarness.js";
 
 const skip = skipWithoutBundled();
@@ -38,6 +39,41 @@ test("R10.S1: app 0.18.0 works as before, and a phone message comes to it with t
     assert.equal(frame.message.via, "iphone");
     agent.send({ type: "delivered", spec: address, seq: 1 });
     await eventually(async () => (await h.mirror.state(spec))?.mac.messages.length === 0);
+    await agent.close();
+  } finally {
+    await t.close();
+    await h.close();
+  }
+});
+
+test("R6.S5: a session of app 0.18.0 that waits in the terminal shows as a question on the Mac; a newer app says itself what it waits for", { skip }, async () => {
+  const h = await harness(null);
+  const t = await h.relay();
+  try {
+    const agent = await connectAgent(t.base, AGENT_SECRET, HELLO_0_18);
+    await agent.next("welcome");
+    const spec = specAddress(REPO, "s");
+    const old = { turn: "permission", needsYou: true };
+    agent.send({ type: "sync", spec, first: true, lines: [{ line: 1, event: { kind: "status" } }], state: show(), turn: old });
+    await agent.next("synced");
+    agent.send({ type: "benches", benches: [{ repoKey: "chat-dc33", name: "Wiring", kind: "chat", reach: 1, open: true, turn: old, canMessage: true }] });
+    await eventually(async () => h.benches.get({ repoKey: "chat-dc33" }));
+    const phone = await connectPhone(t.base, (await pairPhone(t.base)).secret);
+    const threadKey = `spec:${spec.repoKey}:s`;
+    for (const thread of ["chat:chat-dc33", threadKey]) {
+      phone.send({ type: "open", thread });
+      const frame = await phone.next("thread");
+      assert.deepEqual([frame.thread, frame.wait, frame.question], [thread, "question", null]);
+    }
+    const state = (turn: object) => agent.send({ type: "state", spec: { repoKey: spec.repoKey, slug: "s" }, state: show(), turn });
+    // The terminal goes on: the card leaves the thread.
+    state({ turn: "working", needsYou: false });
+    assert.deepEqual(await phone.next("question"), { type: "question", thread: threadKey, wait: null, question: null });
+    // A turn with a time is from a newer app. It names each question, so this wait is another one.
+    state({ turn: "permission", needsYou: true, since: "2026-12-20T10:00:00Z" });
+    await phone.next("row", (f) => f.row.since === "2026-12-20T10:00:00Z");
+    assert.equal(phone.frames.some((f) => f.type === "question"), false);
+    await phone.close();
     await agent.close();
   } finally {
     await t.close();

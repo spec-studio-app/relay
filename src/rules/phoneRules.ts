@@ -181,6 +181,16 @@ export interface Facts {
   shipped: boolean;
 }
 
+/**
+ * What the session waits for. A Mac app from before the iPhone sends only the
+ * turn `permission`, for a question and for a permission prompt, with no
+ * `since`. The app then shows that Claude asks on the Mac.
+ */
+function waitOf(turn: Turn | null): Facts["wait"] {
+  if (!turn) return null;
+  return turn.wait ?? (turn.turn === "permission" && !turn.since ? "question" : null);
+}
+
 export function specFacts(s: SpecWorkflowState): Facts {
   const ref: ThreadRef = { kind: "spec", repoKey: s.spec.repoKey, slug: s.spec.slug };
   const fields = mirrorFields(s.state);
@@ -196,7 +206,7 @@ export function specFacts(s: SpecWorkflowState): Facts {
     critter: s.spec.slug,
     turn: effectiveTurn(s.turn, s.state),
     since: s.turn?.since ?? s.turnAt ?? lastStatus(s)?.at ?? null,
-    wait: s.turn?.wait ?? null,
+    wait: waitOf(s.turn),
     question: s.turn?.question ?? null,
     hidden: shipped || isPaused(s.state) || s.dropped === true,
     shipped,
@@ -221,7 +231,7 @@ export function chatFacts(s: BenchState): Facts | null {
     // A chat with no turn has no running session.
     turn: s.turn ?? { turn: "asleep", needsYou: false },
     since: s.turn?.since ?? s.turnAt ?? null,
-    wait: s.turn?.wait ?? null,
+    wait: waitOf(s.turn),
     question: s.turn?.question ?? null,
     hidden: s.reason !== null && LEFT_THE_MAC.has(s.reason),
     shipped: false,
@@ -237,7 +247,8 @@ export function groupOf(turn: Turn | null): Group {
 /** The status text of a turn, with the words of the Mac app. */
 function headline(f: Facts): string {
   if (f.wait === "permission") return "Claude needs your permission";
-  if (f.wait === "question") return "Claude has a question for you";
+  // With no question, the wait can be a permission prompt of an older Mac app.
+  if (f.wait === "question" && f.question) return "Claude has a question for you";
   switch (f.turn?.turn) {
     case "working":
       return "Claude is working";
