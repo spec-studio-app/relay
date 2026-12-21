@@ -26,7 +26,7 @@ import {
 import { mergeThread, threadInfo, type MergeResult, type ThreadSource, type ThreadState } from "../../rules/threadRules.js";
 import { StoreRefusedError } from "../errors.js";
 import type { OpenThread, PhoneChange, PhoneStore, PushRecord, SpecRef } from "../types.js";
-import { KeyQueue, OTHER_DEPLOY_TEXT, type Doc, type Docs } from "./docs.js";
+import { KeyQueue, OTHER_DEPLOY_TEXT, sleep, type Doc, type Docs } from "./docs.js";
 import { PHONES, PHONE_RELAY, THREADS } from "./layout.js";
 
 const REGISTRY = "registry";
@@ -54,11 +54,17 @@ export interface PluginPhoneStoreOptions {
 export class PluginPhoneStore implements PhoneStore {
   private readonly queue = new KeyQueue();
   private readonly listeners = new Set<(change: PhoneChange) => void>();
+  private readonly stop = new AbortController();
 
   constructor(
     private readonly docs: Docs,
     private readonly o: PluginPhoneStoreOptions,
   ) {}
+
+  /** End the background work. The data stays. */
+  close(): void {
+    this.stop.abort();
+  }
 
   watch(listener: (change: PhoneChange) => void): () => void {
     this.listeners.add(listener);
@@ -105,12 +111,37 @@ export class PluginPhoneStore implements PhoneStore {
     return (await this.read<PhoneRegistry>(PHONE_RELAY, REGISTRY)) ?? { deployId: this.o.deployId, code: null, phones: [] };
   }
 
-  private changeRegistry<R>(rule: (s: PhoneRegistry) => { changed: boolean; result: R }): Promise<R> {
-    return this.change<PhoneRegistry, R>(PHONE_RELAY, REGISTRY, (state) => {
-      const next = state ?? { deployId: this.o.deployId, code: null, phones: [] };
-      const out = rule(next);
-      return { ...(out.changed ? { state: next } : {}), result: out.result };
-    });
+  /** Change the paired phones. A phone that leaves them is forgotten, also when the store's answer gets lost. */
+  private async changeRegistry<R>(rule: (s: PhoneRegistry) => { changed: boolean; result: R }): Promise<R> {
+    let left: string[] = [];
+    let result: R;
+    try {
+      result = await this.change<PhoneRegistry, R>(PHONE_RELAY, REGISTRY, (state) => {
+        const next = state ?? { deployId: this.o.deployId, code: null, phones: [] };
+        const before = next.phones.map((p) => p.id);
+        const out = rule(next);
+        left = before.filter((id) => !next.phones.some((p) => p.id === id));
+        return { ...(out.changed ? { state: next } : {}), result: out.result };
+      });
+    } catch (error) {
+      if (left.length > 0) void this.forgetWhenGone(left);
+      throw error;
+    }
+    for (const id of left) await this.forget(id);
+    return result;
+  }
+
+  /** The store gave no answer to a removal: read the registry until it answers, and forget the phones that it does not have. */
+  private async forgetWhenGone(ids: string[]): Promise<void> {
+    for (let ms = 100; !this.stop.signal.aborted; ms = Math.min(ms * 2, 1000)) {
+      try {
+        const { phones } = await this.registry();
+        for (const id of ids) if (!phones.some((p) => p.id === id)) await this.forget(id);
+        return;
+      } catch {
+        await sleep(ms, this.stop.signal);
+      }
+    }
   }
 
   async setCode(code: { hash: string; expiresAt: number }): Promise<void> {
@@ -131,7 +162,6 @@ export class PluginPhoneStore implements PhoneStore {
       return { changed: result !== null, result };
     });
     if (!paired) return null;
-    for (const id of paired.removed) await this.forget(id);
     return this.update(entry.id, () => true);
   }
 
@@ -167,7 +197,8 @@ export class PluginPhoneStore implements PhoneStore {
       s.phones = s.phones.filter((p) => p.id !== id);
       return { changed: s.phones.length !== before, result: s.phones.length !== before };
     });
-    if (removed) await this.forget(id);
+    // Also a phone that left before: the answer to its removal can be lost.
+    if (!removed) await this.forget(id);
     return removed;
   }
 

@@ -372,6 +372,8 @@ export class PhoneHub {
       if (typeof found === "string") return notSent(found);
       attachments.push(found);
     }
+    // The secret was checked at the upgrade only: a phone that was removed since then sends nothing.
+    if (!(await this.o.store.update(s.phoneId, () => false))) return this.endUnpaired(s);
     const input: StoreSend = {
       text,
       ...(attachments.length > 0 ? { attachments } : {}),

@@ -5,12 +5,15 @@ import assert from "node:assert/strict";
 import { specAddress } from "../src/store/address.js";
 import { AGENT_SECRET, callTool, connectAgent, rejectedStatus, signIn, sleep, startRelay, type FakeAgent } from "./helpers.js";
 import { eventually, harness, openBundledJson, skipWithoutBundled, type Harness } from "./storeHarness.js";
-import { bearer, connectPhone, fixture, pairPhone, upgradeStatus, type FakePhone, type Frame } from "./phoneClient.js";
+import { bearer, connectPhone, fixture, newCode, pairPhone, pairWith, upgradeStatus, type FakePhone, type Frame } from "./phoneClient.js";
 import { storeAgentBackend } from "../src/store/adapters.js";
 import { Attachments } from "../src/attachments.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { MAX_PHONES } from "../src/rules/phoneRules.js";
+import { PluginError } from "../src/vendor/plugin-sdk/index.js";
 
 const skip = skipWithoutBundled();
 const REPO = "/Users/me/code/app";
@@ -205,6 +208,80 @@ test("R1.S3: the Mac removes a phone: its socket closes with 4001, and its secre
     assert.equal(await upgradeStatus(t.base, "/phone", AGENT_SECRET), 401);
     assert.equal(await rejectedStatus(t.base, secret), 401);
     assert.equal(await upgradeStatus(t.base, "/other", secret), 404);
+  });
+});
+
+/** The store commits the next write of the paired phones, and its answer gets lost. */
+function loseNextRegistryAnswer(h: Harness): void {
+  const { state } = h.store.client;
+  const put = state.put;
+  state.put = async (params) => {
+    if (params.key !== "registry") return put.call(state, params);
+    state.put = put;
+    await put.call(state, params);
+    throw new PluginError("unavailable", "The plugin exited during the call.");
+  };
+}
+
+test("R1.S3: the store's answer to a removal gets lost: the phone's socket closes, and a second removal finds no phone", { skip }, async () => {
+  await withRelay(async ({ h, t }) => {
+    const remove = (id: string) => fetch(`${t.base}/agent/phones/${id}`, { method: "DELETE", headers: bearer(AGENT_SECRET) });
+    const a = await openPhone(t.base);
+    loseNextRegistryAnswer(h);
+    assert.equal((await remove(a.phoneId)).status, 503);
+    assert.deepEqual(await a.phone.next("unpaired"), fixture("unpaired"));
+    assert.equal((await a.phone.closed).code, 4001);
+    assert.equal((await remove(a.phoneId)).status, 404);
+    assert.equal(await upgradeStatus(t.base, "/phone", a.secret), 401);
+
+    // The phone removes itself.
+    const b = await openPhone(t.base);
+    loseNextRegistryAnswer(h);
+    assert.equal((await fetch(`${t.base}/phone/unpair`, { method: "POST", headers: bearer(b.secret) })).status, 503);
+    assert.equal((await b.phone.closed).code, 4001);
+
+    // A removal that the store did not do leaves the phone as it is.
+    const c = await openPhone(t.base);
+    const { state } = h.store.client;
+    const put = state.put;
+    state.put = async (params) => {
+      if (params.key !== "registry") return put.call(state, params);
+      state.put = put;
+      throw new PluginError("unavailable", "The plugin does not run now.");
+    };
+    assert.equal((await remove(c.phoneId)).status, 503);
+    await sleep(300);
+    c.phone.send({ type: "open", thread: "chat:chat-none" });
+    await c.phone.next("error");
+    await c.phone.close();
+  });
+});
+
+test("the maximum of phones pushes the oldest one out, also when the store's answer to the pairing gets lost", { skip }, async () => {
+  await withRelay(async ({ h, t }) => {
+    const oldest = await openPhone(t.base);
+    for (let n = 1; n < MAX_PHONES; n++) await pairPhone(t.base);
+    const { code } = await newCode(t.base);
+    loseNextRegistryAnswer(h);
+    assert.equal((await pairWith(t.base, code)).status, 503);
+    assert.equal((await oldest.phone.closed).code, 4001);
+  });
+});
+
+test("R1.S3: a phone that the store does not have sends no message, also when its socket is still open", { skip }, async () => {
+  await withRelay(async ({ h, t }) => {
+    await h.mirror.sync(specAddress(REPO, "s"), { lines: [{ line: 1, event: { kind: "status" } }], first: true, state: show("s"), turn: working });
+    const { phone } = await openPhone(t.base);
+    // The removal is in the store, and no event of it came to the hub.
+    const { state } = h.store.client;
+    const doc = await state.get({ collection: "phone-relay", key: "registry" });
+    assert.ok(doc.exists);
+    const value = structuredClone(doc.value) as any;
+    value.state.phones = [];
+    await state.put({ collection: "phone-relay", key: "registry", value, attributes: doc.attributes, expectedVersion: doc.version });
+    phone.send({ type: "send", id: randomUUID(), thread: key("s"), text: "Approve" });
+    assert.equal((await phone.closed).code, 4001);
+    assert.equal((await h.mirror.state(specAddress(REPO, "s")))?.mac.messages.length, 0);
   });
 });
 
