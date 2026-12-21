@@ -244,7 +244,11 @@ test("R3.S3: a read on the phone changes nothing for Claude AI", { skip }, async
 test("R1.S3: the Mac removes a phone: its socket closes with 4001, and its secret stops", { skip }, async () => {
   await withRelay(async ({ t }) => {
     const { phone, secret, phoneId } = await openPhone(t.base);
-    const listed = await (await fetch(`${t.base}/agent/phones`, { headers: bearer(AGENT_SECRET) })).json();
+    // The relay writes the time of the connection in the background.
+    const listed = await eventually(async () => {
+      const list = await (await fetch(`${t.base}/agent/phones`, { headers: bearer(AGENT_SECRET) })).json();
+      return list.phones[0].lastSeenAt ? list : null;
+    });
     assert.equal(listed.phones[0].connected, true);
     assert.match(listed.phones[0].lastSeenAt, /^20/);
     assert.equal((await fetch(`${t.base}/agent/phones/${phoneId}`, { method: "DELETE", headers: bearer(AGENT_SECRET) })).status, 204);
