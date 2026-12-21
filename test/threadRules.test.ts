@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { THREAD_KEEP, THREAD_MAX_BYTES, mergeThread, threadMark, type ThreadState } from "../src/rules/threadRules.js";
-import { applyAck, applyPhoneSend, applySend, applySync, applyState } from "../src/rules/specRules.js";
+import { applyAck, applyPhoneSend, applySend, applySync, applyState, isDone, specMemo } from "../src/rules/specRules.js";
 import { initialSpecState, type SpecWorkflowState } from "../src/rules/types.js";
 import { chatFacts, lineOf, parseThread, readUpTo, initialPhone, rowOf, sortRows, specFacts, unreadOf, type Row } from "../src/rules/phoneRules.js";
 import { initialBenchState } from "../src/rules/types.js";
@@ -58,6 +58,26 @@ test("an ack makes the message delivered; an ack with an error makes it failed, 
   assert.deepEqual(after.thread!.messages.map((m) => m.id), ["a", "p1", "p2"]);
   // A merge that a crash prevented gives the same result at the next one.
   assert.deepEqual(merge(null, s).thread!.messages.map((m) => [m.id, m.delivery]), [["a", null], ["p1", "delivered"], ["p2", "failed"]]);
+});
+
+test("a merged spec is done when Claude AI did not read what the user wrote on the iPhone, or why the Mac refused it", () => {
+  const s = spec();
+  applySync(s, { lines: [say(1, "a", "2026-12-20T10:01:00Z")], first: true, state: state(), turn: null, at: env.now() }, env);
+  const one = applyPhoneSend(s, { id: "p1", text: "One", at: "2026-12-20T10:03:00Z", phone: {} }).result;
+  const two = applyPhoneSend(s, { id: "p2", text: "Two", at: "2026-12-20T10:04:00Z", phone: {} }).result;
+  applySync(s, { lines: [{ line: 2, event: { kind: "merged" } }], state: state({ stage: "merged" }), turn: null, at: env.now() }, env);
+  applyAck(s, { seq: one.seq }, env);
+  assert.equal(isDone(s), false, "a message waits for the Mac");
+  applyAck(s, { seq: two.seq, error: "The spec is merged." }, env);
+  assert.equal(isDone(s), false, "Claude AI did not read the message of the session");
+  s.coordinator.readUpTo = 1;
+  assert.equal(isDone(s), true);
+  // Claude AI still gets the messages as unread, until the spec closes.
+  assert.equal(specMemo(s).unreadForCoordinator, 3);
+  // A refused message of Claude AI is still news for it.
+  const ai = applySend(s, { id: "ai", text: "Hi", at: "2026-12-20T10:05:00Z" });
+  applyAck(s, { seq: ai.seq, error: "The spec is merged." }, env);
+  assert.equal(isDone(s), false);
 });
 
 test("a thread keeps its newest 200 messages and at most 1 MB, and a removed message does not come back", () => {

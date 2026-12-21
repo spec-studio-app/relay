@@ -34,6 +34,7 @@ import {
   addFromPhone,
   addSessionMessage,
   bounceMacMessages as bounceInbox,
+  bounceOf,
   collectMessages,
   hasCoordinatorMessage,
   sentFromPhone,
@@ -337,9 +338,15 @@ export function collectRead(s: SpecWorkflowState, after: number): { result: Read
   };
 }
 
-/** A finished spec with empty inboxes: it ends after its grace period. */
+/**
+ * A finished spec with empty inboxes: it ends after its grace period. What the
+ * user wrote on the iPhone, and the Mac's refusal of it, do not keep the spec:
+ * the user knows them, and Claude AI possibly never reads them.
+ */
 export function isDone(s: SpecWorkflowState): boolean {
-  return s.finished && s.mac.messages.length === 0 && unreadForCoordinator(s) === 0;
+  if (!s.finished || s.mac.messages.length > 0) return false;
+  const fromPhone = new Set(s.coordinator.messages.filter((m) => m.via).map((m) => m.id));
+  return !s.coordinator.messages.some((m) => m.seq > s.coordinator.readUpTo && !m.via && !fromPhone.has(bounceOf(m)?.id ?? ""));
 }
 
 /** The summary of a spec that lists show (the workflow's memo). */
