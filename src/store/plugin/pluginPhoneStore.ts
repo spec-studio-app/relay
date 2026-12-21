@@ -238,6 +238,7 @@ export class PluginPhoneStore implements PhoneStore {
       facts,
       shipped: facts.shipped,
       messages: merged?.changed ?? [],
+      ...(merged?.reordered ? { all: merged.thread?.messages ?? [] } : {}),
       ...(merged ? { info: merged.thread ? threadInfo(merged.thread) : null } : {}),
       made: merged?.made ?? false,
     });

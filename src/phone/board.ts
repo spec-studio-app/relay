@@ -21,6 +21,8 @@ export interface ThreadChange {
   entry: Entry | null;
   shipped: boolean;
   messages: ThreadMessage[];
+  /** All messages of the thread, when a phone must replace what it has. */
+  all?: ThreadMessage[];
   /** The thread started with this change: its messages can be old ones. */
   made: boolean;
 }
@@ -127,7 +129,7 @@ export class Board {
     const entry = change.facts ? { facts: change.facts, info } : null;
     if (entry) this.entries.set(change.thread, entry);
     else this.entries.delete(change.thread);
-    for (const l of this.listeners) l.thread({ thread: change.thread, entry, shipped: change.shipped, messages: change.messages, made: change.made });
+    for (const l of this.listeners) l.thread({ thread: change.thread, entry, shipped: change.shipped, messages: change.messages, ...(change.all ? { all: change.all } : {}), made: change.made });
   }
 
   setArchived(repos: string[]): void {

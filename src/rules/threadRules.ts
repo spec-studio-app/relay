@@ -55,6 +55,8 @@ export interface MergeResult {
   changed: ThreadMessage[];
   /** True when the thread starts with this merge. */
   made: boolean;
+  /** True when messages that the thread had got a new seq: a late message of the Mac came before them. */
+  reordered: boolean;
 }
 
 /**
@@ -169,21 +171,32 @@ export function mergeThread(
     if (m.via === "iphone") add(m, "user", "iphone", { delivery: "waiting" });
     else add(m, "claude-ai", null, { delivery: "waiting" });
   }
-  fresh.sort((a, b) => time(a) - time(b));
-  let nextSeq = base.nextSeq;
-  for (const message of fresh) message.seq = nextSeq++;
   changed.push(...fresh);
-  if (changed.length === 0) return { thread: made ? null : old, changed, made: false };
+  if (changed.length === 0) return { thread: made ? null : old, changed, made: false, reordered: false };
+  fresh.sort((a, b) => time(a) - time(b));
+  // A message of the Mac can come late: the newer messages that the relay got meanwhile move after it.
+  // A message of the session never moves: a new seq is above the phones' cursors, so it would be unread again.
+  const late = fresh.find((m) => m.from === "session" || m.via === "mac");
+  const answered = new Set(fresh.map((m) => m.replyTo));
+  let stay = known.length;
+  const moves = (m: ThreadMessage) => (m.from === "claude-ai" || m.via === "iphone") && time(m) > time(late!) && !answered.has(m.id);
+  while (late && stay > 0 && moves(known[stay - 1])) stay--;
+  const reordered = stay < known.length;
+  let nextSeq = base.nextSeq;
+  const end = [...known.slice(stay), ...fresh].sort((a, b) => time(a) - time(b)).map((m) => ({ ...m, seq: nextSeq++ }));
+  const messages = [...known.slice(0, stay), ...end];
+  const now = new Map(messages.map((m) => [m.id, m]));
   return {
     thread: {
       ...base,
       nextSeq,
       coordinatorSeq: Math.max(base.coordinatorSeq, source.coordinator.nextSeq - 1),
       macSeq: Math.max(base.macSeq, source.mac.nextSeq - 1),
-      messages: trim([...known, ...fresh]),
+      messages: trim(messages),
     },
-    changed,
+    changed: changed.map((m) => now.get(m.id)!),
     made,
+    reordered,
   };
 }
 

@@ -80,6 +80,33 @@ test("a merged spec is done when Claude AI did not read what the user wrote on t
   assert.equal(isDone(s), false);
 });
 
+test("R3: a message of the session that comes late goes before the newer replies, and the unread count stays correct", () => {
+  const s = spec();
+  applySync(s, { lines: [say(1, "a", "2026-12-20T10:00:00Z")], first: true, state: state(), turn: null, at: env.now() }, env);
+  applyPhoneSend(s, { id: "p0", text: "p0", at: "2026-12-20T10:00:05Z", phone: {} });
+  applyPhoneSend(s, { id: "p1", text: "p1", at: "2026-12-20T10:00:20Z", phone: {} });
+  applySend(s, { id: "ai", text: "ai", at: "2026-12-20T10:00:30Z" });
+  const before = merge(null, s).thread!;
+  const phone = initialPhone("d", { id: "p", name: "iPhone", pairedAt: env.now() });
+  readUpTo(phone, where.thread, threadInfo(before), 4);
+  applySync(s, { lines: [say(2, "late", "2026-12-20T10:00:10Z")], at: "2026-12-20T10:00:40Z" }, env);
+  const after = merge(before, s);
+  assert.equal(after.reordered, true);
+  assert.deepEqual(after.thread!.messages.map((m) => [m.seq, m.id]), [[1, "a"], [2, "p0"], [5, "late"], [6, "p1"], [7, "ai"]]);
+  assert.deepEqual(after.changed.map((m) => m.id), ["late"], "a reply with a new place is no new message");
+  assert.equal(after.thread!.nextSeq, 8);
+  assert.equal(unreadOf(phone, where.thread, threadInfo(after.thread!)), 1);
+  // A message of the session keeps its number: with a new one it would be unread again.
+  applySync(s, { lines: [say(3, "odd", "2026-12-20T09:00:00Z")], at: "2026-12-20T10:00:50Z" }, env);
+  const odd = merge(after.thread, s).thread!;
+  assert.deepEqual(odd.messages.map((m) => [m.seq, m.id]), [[1, "a"], [2, "p0"], [5, "late"], [8, "odd"], [9, "p1"], [10, "ai"]]);
+  // An answer stays after its question, also when the clock of the Mac is behind.
+  applySync(s, { lines: [say(4, "answer", "2026-12-20T10:00:29Z", { replyTo: "ai" })], at: "2026-12-20T10:01:00Z" }, env);
+  const answered = merge(odd, s);
+  assert.equal(answered.reordered, false);
+  assert.deepEqual(answered.thread!.messages.slice(-2).map((m) => [m.seq, m.id]), [[10, "ai"], [11, "answer"]]);
+});
+
 test("a thread keeps its newest 200 messages and at most 1 MB, and a removed message does not come back", () => {
   const s = spec();
   let thread: ThreadState | null = null;

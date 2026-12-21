@@ -336,10 +336,14 @@ export class PhoneHub {
       s.open = null;
       return this.refuse(s, "open", NO_THREAD_TEXT);
     }
-    const { facts } = this.o.board.put(opened);
+    this.thread(s, this.o.board.put(opened), opened.thread?.messages ?? []);
+  }
+
+  /** Send the full thread. It replaces what the phone has. */
+  private thread(s: Session, { facts }: Entry, messages: ThreadMessage[]): void {
     const wait = { wait: facts.wait, question: facts.question };
-    s.open = { thread, sent: true, wait: JSON.stringify(wait) };
-    this.send(s, { type: "thread", thread, messages: opened.thread?.messages ?? [], ...wait, shipped: facts.shipped });
+    s.open = { thread: facts.thread, sent: true, wait: JSON.stringify(wait) };
+    this.send(s, { type: "thread", thread: facts.thread, messages, ...wait, shipped: facts.shipped });
   }
 
   private async read(s: Session, m: Frame): Promise<void> {
@@ -543,6 +547,10 @@ export class PhoneHub {
       if (!s.ready) continue;
       this.row(s, change.thread, change.shipped);
       if (s.open?.thread !== change.thread || !s.open.sent) continue;
+      if (change.entry && change.all) {
+        this.thread(s, change.entry, change.all);
+        continue;
+      }
       for (const message of change.messages) this.send(s, { type: "message", thread: change.thread, message });
       if (change.entry) this.question(s, s.open, change.entry);
     }

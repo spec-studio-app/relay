@@ -177,6 +177,25 @@ test("R2.S3, R3.S1, R3.S2: unread counts, the thread, a live message, and two ph
   });
 });
 
+test("R3: a message of the session that comes late has its place in the open thread at once", { skip }, async () => {
+  await withRelay(async ({ h, t }) => {
+    const spec = specAddress(REPO, "s");
+    await h.mirror.sync(spec, { lines: [say(1, "one")], first: true, state: show("s"), turn: working });
+    const { phone } = await openPhone(t.base);
+    phone.send({ type: "open", thread: key("s") });
+    await phone.next("thread");
+    const id = randomUUID();
+    phone.send({ type: "send", id, thread: key("s"), text: "A reply" });
+    await phone.next("sent");
+    await h.mirror.sync(spec, { lines: [say(2, "late")] });
+    const { messages } = await phone.next("thread");
+    assert.deepEqual(messages.map((m: Frame) => m.id), ["one", "late", id]);
+    assert.deepEqual([...messages].sort((x: Frame, y: Frame) => x.seq - y.seq), messages, "the app orders by seq");
+    await phone.next("row", (f) => f.row.unread === 1);
+    await phone.close();
+  });
+});
+
 test("R3.S3: a read on the phone changes nothing for Claude AI", { skip }, async () => {
   await withRelay(async ({ h, t }) => {
     const { phone } = await openPhone(t.base);
