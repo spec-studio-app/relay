@@ -257,9 +257,14 @@ export class PluginSpecStore implements SpecStore {
   }
 
   private async append(spec: SpecRef, events: NewEvent[]): Promise<void> {
-    if (events.length === 0 || !this.docs.client.has("events")) return;
-    // The stream is the history; the document is the state. A failed append is logged, not thrown.
-    await guard(() => this.docs.client.events.append(specStream(spec), events)).catch(() => this.o.log({ event: "spec_events_append_failed" }));
+    // The stream is the history; the document is the state. A failed append is logged, not thrown,
+    // also when the store closed after the write: the caller would send the message again.
+    try {
+      if (events.length === 0 || !this.docs.client.has("events")) return;
+      await guard(() => this.docs.client.events.append(specStream(spec), events));
+    } catch {
+      this.o.log({ event: "spec_events_append_failed" });
+    }
   }
 
   /** Set the timer of a finished spec with empty inboxes: it closes after the grace period. */

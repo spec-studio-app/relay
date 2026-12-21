@@ -108,8 +108,13 @@ export class PluginBenchStore implements BenchStore {
   }
 
   private async append(repoKey: string, events: NewEvent[]): Promise<void> {
-    if (events.length === 0 || !this.docs.client.has("events")) return;
-    await guard(() => this.docs.client.events.append(benchStream(repoKey), events)).catch(() => this.o.log({ event: "bench_events_append_failed" }));
+    // As for a spec: the message is in the document, so a failed append is only logged.
+    try {
+      if (events.length === 0 || !this.docs.client.has("events")) return;
+      await guard(() => this.docs.client.events.append(benchStream(repoKey), events));
+    } catch {
+      this.o.log({ event: "bench_events_append_failed" });
+    }
   }
 
   async report(report: BenchReport): Promise<void> {
