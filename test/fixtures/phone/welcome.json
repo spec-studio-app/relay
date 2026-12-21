@@ -1,0 +1,17 @@
+{
+  "type": "welcome",
+  "version": 1,
+  "wires": [
+    1
+  ],
+  "relayVersion": "0.11.0",
+  "phoneId": "3d0d5a0e-5f5c-4b1c-8a57-0d6f1f4a2b10",
+  "pushes": true,
+  "attachments": true,
+  "attachmentMaxBytes": 10485760,
+  "settings": {
+    "needsYou": true,
+    "messages": true
+  },
+  "mutes": []
+}

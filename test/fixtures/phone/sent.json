@@ -1,0 +1,13 @@
+{
+  "type": "sent",
+  "id": "6f1c2f0e-1f55-4c39-9a53-2d1f6a0f9b11",
+  "message": {
+    "id": "6f1c2f0e-1f55-4c39-9a53-2d1f6a0f9b11",
+    "seq": 2,
+    "from": "user",
+    "via": "iphone",
+    "text": "Approve",
+    "at": "2026-12-20T21:41:00Z",
+    "delivery": "waiting"
+  }
+}

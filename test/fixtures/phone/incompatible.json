@@ -1,0 +1,9 @@
+{
+  "type": "incompatible",
+  "tooOld": "app",
+  "wires": [
+    2
+  ],
+  "relayVersion": "0.20.0",
+  "text": "Update the iPhone app."
+}

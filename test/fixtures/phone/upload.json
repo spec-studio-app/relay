@@ -1,0 +1,9 @@
+{
+  "type": "upload",
+  "id": "u-1",
+  "thread": "spec:1a2b3c4d5e6f:newsletter",
+  "filename": "board.jpg",
+  "contentType": "image/jpeg",
+  "size": 2100000,
+  "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+}

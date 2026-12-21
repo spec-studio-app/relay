@@ -1,0 +1,46 @@
+{
+  "type": "thread",
+  "thread": "spec:1a2b3c4d5e6f:newsletter",
+  "messages": [
+    {
+      "id": "m-1",
+      "seq": 1,
+      "from": "session",
+      "via": null,
+      "text": "Here is the **still**.",
+      "attachments": [
+        {
+          "objectKey": "prod/1a2b3c4d5e6f/newsletter/0b1c-still.png",
+          "filename": "still.png",
+          "contentType": "image/png",
+          "size": 48211,
+          "sha256": "abababababababababababababababababababababababababababababababab"
+        }
+      ],
+      "at": "2026-12-20T20:20:00Z",
+      "delivery": null
+    }
+  ],
+  "question": {
+    "id": "q-7f3a",
+    "questions": [
+      {
+        "header": "Spec gate",
+        "question": "Approve the spec and its concept?",
+        "multiSelect": false,
+        "options": [
+          {
+            "label": "Approve",
+            "description": "I start the plan now."
+          },
+          {
+            "label": "Change something",
+            "description": "Tell me what to change."
+          }
+        ]
+      }
+    ]
+  },
+  "wait": "question",
+  "shipped": false
+}

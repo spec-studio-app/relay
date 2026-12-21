@@ -1,0 +1,106 @@
+# The wire of the iPhone app
+
+The contract between the relay, the Mac's agent and the iPhone app. The files in `test/fixtures/phone/` are one example of each frame. The Swift tests of the app use a copy of the same files.
+
+All times are ISO 8601 in UTC. All frames are JSON objects with a `type`. A receiver ignores a field that it does not know. The relay answers a frame type that it does not know with `error`, and keeps the connection.
+
+## Names
+
+- `thread`: the key of a spec or a chat, one string. A spec: `spec:<repoKey>:<slug>`. A chat: `chat:<benchKey>`, where `<benchKey>` is the relay's key of the bench (`chat-<id>`).
+- `phoneId`: the relay's ID of a paired phone (a UUID).
+- `code`: a phone pairing code, `XXXX-XXXX-XXXX`, as in `src/pairing.ts`. It works once, for 10 minutes. It is not the code that pairs a Mac.
+- The QR code holds `io.loomis.specstudio://pair?relay=<URL-encoded relay URL>&code=<code>`.
+
+## HTTP, the Mac (Authorization: Bearer <agent secret>)
+
+| Call | Answer |
+|---|---|
+| `POST /agent/phones/code` | 200 `{ "code", "expiresAt", "relay" }`. A new code stops the old one. |
+| `GET /agent/phones` | 200 `{ "phones": [{ "id", "name", "pairedAt", "lastSeenAt": time or null, "connected": bool }] }` |
+| `DELETE /agent/phones/:id` | 204. 404 when there is no such phone. The relay closes the phone's sockets with 4001 and sends it no more pushes. |
+
+A relay before 0.11.0 answers 404 to `POST /agent/phones/code`. The Mac then says that the relay needs an update.
+
+## HTTP, the phone
+
+| Call | Answer |
+|---|---|
+| `POST /phone/pair` `{ "code", "name" }` (no secret) | 200 `{ "secret", "phoneId", "relayVersion" }`. 403 for a wrong, used or old code. 429 after too many wrong codes. |
+| `POST /phone/unpair` | 204. The phone removes itself. |
+| `GET /phone/summary` | 200 `{ "at", "needsYou": <count>, "top": <row> or null, "mac": <mac> }`. For the widget. |
+| `GET /phone/notice/:id` | 200 `{ "thread", "kind", "title", "body" }`. 404 when the notice is gone or belongs to another phone. |
+
+The phone sends `Authorization: Bearer <phone secret>`. 401 means that the phone is not paired any more: the app deletes its data. 503 means that the store is not available: the app keeps its data and tries again.
+
+## WebSocket `/phone` (Authorization: Bearer <phone secret>)
+
+A wrong secret gets HTTP 401 at the upgrade. Close codes: 4001 `unpaired`, 4002 `incompatible`. The relay pings; the app answers the ping.
+
+### Phone to relay
+
+- `hello` `{ wires: [1], appVersion, name }`. It must be the first frame.
+- `open` `{ thread }`: the thread is on the screen. The relay answers with `thread`, then sends each new or changed message. One open thread for each socket.
+- `close` `{ thread }`: the thread left the screen.
+- `read` `{ thread, upTo }`: the thread's seq that the user saw. It moves only this phone's cursor, and never back.
+- `send` `{ id, thread, text, answers?, attachments?: [{ objectKey, filename, contentType, size, sha256 }] }`. `id` is a UUID that the phone makes. The same `id` two times gives one message.
+- `upload` `{ id, thread, filename, contentType, size, sha256 }`: ask for a signed PUT URL.
+- `download` `{ id, objectKey }`: ask for a signed GET URL.
+- `mute` `{ thread, on }`.
+- `settings` `{ needsYou, messages }`: the two kinds of notification.
+- `push-token` `{ token, environment: "development" | "production" }`. `token: null` removes it.
+- `push-test` `{ id }`.
+
+### Relay to phone
+
+- `welcome` `{ version: 1, wires: [1], relayVersion, phoneId, pushes: bool, attachments: bool, attachmentMaxBytes, settings, mutes: [thread] }`.
+- `incompatible` `{ tooOld: "app" | "relay", wires, relayVersion, text }`, then close 4002.
+- `inbox` `{ at, mac, rows: [<row>] }`: after the welcome. The full list.
+- `row` `{ row }`: a new or changed row. `row-gone` `{ thread, shipped: bool }`.
+- `mac` `{ mac }`: `{ online: bool, lastSeenAt: time or null }`.
+- `thread` `{ thread, messages: [<message>], question: <question> or null, wait: "question" | "permission" | null, shipped: bool }`: the full thread.
+- `message` `{ thread, message }`: a new message, or a new `delivery` of a known one (same `id`).
+- `question` `{ thread, wait, question }`: the wait of the open thread changed.
+- `sent` `{ id, message }`: the answer to `send`. `not-sent` `{ id, text }`: the relay refused it for good (the spec shipped, the text is too long, an attachment is not there).
+- `upload-url` `{ id, ok, url?, objectKey?, headers?, text? }`, `download-url` `{ id, ok, url?, text? }`.
+- `push-tested` `{ id, ok, text? }`.
+- `unpaired` `{}`, then close 4001.
+- `error` `{ frame, text }`.
+
+### Row
+
+`{ thread, kind: "spec" | "chat", slug: string or null, title, group: "needsYou" | "working" | "idle" | "napping", repos: [{ name, color: <area color> or null }], stage: string or null, status: string or null, note: string or null, line, since: time or null, unread, critter }`
+
+- `line` is the status text for the row. `critter` is the name that decides the critter, as on the Mac.
+- `color` is one of `blue purple green orange red yellow brown graphite`, or null with no area.
+- The inbox has no spec that is paused, shipped or in an archived repo.
+- `unread` counts the messages of the session above this phone's cursor.
+
+The group comes from the turn: `needsYou: true` gives `needsYou`. Else `working` and `starting` give `working`, `asleep` gives `napping`, and each other turn gives `idle`. Order in `needsYou`: the oldest `since` first. In the other groups: the newest first.
+
+### Message
+
+`{ id, seq, from: "session" | "user" | "claude-ai", via: "iphone" | "mac" | null, text, replyTo?, attachments?: [{ objectKey?, filename, contentType, size, sha256, error? }], at, delivery: "waiting" | "delivered" | "failed" | null, reason? }`
+
+- `seq` is the thread's own number. It is not the number of an inbox of the spec.
+- `delivery` is for a message to the Mac. `reason` is the Mac's reason of a `failed` one.
+
+### Question
+
+`{ id, questions: [{ header, question, multiSelect, options: [{ label, description }] }] }`
+
+## The Mac's agent (wire version 3, additions)
+
+The welcome has `"phones": true`. Only then the agent sends these:
+
+- In each `turn` (of `sync`, `state` and the bench reports): `wait: "question" | "permission"`, `question: <question>`, and `since: <time>`. Each one is missing when it does not hold.
+- The frame `areas` `{ areas: [{ name, color, repos: [path] }] }`: after the welcome, and at each change.
+
+A message from a phone comes to the agent as a normal `message` or `bench-message` with `from: "coordinator"`, plus `via: "iphone"` and, for an answer, `answers: <question id>` and `answersText: <the text of that question>`. An agent that does not know these fields treats it as a message from Claude AI. Only the phone hub sets them.
+
+## Push
+
+The payload has these keys and no others:
+
+`{ "aps": { "alert": { "body": "A spec needs you." }, "sound": "default", "mutable-content": 1 }, "id": "<notice id>", "kind": "needs-you" | "message" | "test" }`
+
+The bodies: `A spec needs you.`, `A chat needs you.`, `A session sent a message.`, `This is a test.`. The extension of the app gets the text with `GET /phone/notice/:id`.

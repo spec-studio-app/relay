@@ -1,0 +1,26 @@
+{
+  "turn": "yours",
+  "needsYou": true,
+  "wait": "question",
+  "question": {
+    "id": "q-7f3a",
+    "questions": [
+      {
+        "header": "Spec gate",
+        "question": "Approve the spec and its concept?",
+        "multiSelect": false,
+        "options": [
+          {
+            "label": "Approve",
+            "description": "I start the plan now."
+          },
+          {
+            "label": "Change something",
+            "description": "Tell me what to change."
+          }
+        ]
+      }
+    ]
+  },
+  "since": "2026-12-20T19:41:00Z"
+}
