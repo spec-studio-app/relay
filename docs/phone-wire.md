@@ -57,7 +57,7 @@ A wrong secret gets HTTP 401 at the upgrade. Close codes: 4001 `unpaired`, 4002 
 - `inbox` `{ at, mac, rows: [<row>] }`: after the welcome. The full list.
 - `row` `{ row }`: a new or changed row. `row-gone` `{ thread, shipped: bool }`.
 - `mac` `{ mac }`: `{ online: bool, lastSeenAt: time or null }`.
-- `thread` `{ thread, messages: [<message>], question: <question> or null, wait: "question" | "permission" | null, shipped: bool }`: the full thread.
+- `thread` `{ thread, messages: [<message>], question: <question> or null, wait: "question" | "permission" | null, shipped: bool }`: the full thread. The relay can send it again while the thread is open: when a late message changes the order, or when the spec was made again with the same slug. The app then replaces all messages of the thread.
 - `message` `{ thread, message }`: a new message, or a new `delivery` of a known one (same `id`).
 - `question` `{ thread, wait, question }`: the wait of the open thread changed.
 - `sent` `{ id, message }`: the answer to `send`. `not-sent` `{ id, text }`: the relay refused it for good (the spec shipped, the text is too long, an attachment is not there).
