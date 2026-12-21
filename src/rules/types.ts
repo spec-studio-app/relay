@@ -163,6 +163,10 @@ export interface SpecWorkflowState extends TurnMemory {
   epoch?: number;
   /** The first seq of the coordinator inbox that belongs to this start of the spec (missing: all). */
   threadFrom?: number;
+  /** A dropped spec: the messages that waited for the Mac at the drop. They wait again when the same spec comes back. */
+  held?: Message[];
+  /** After a return of the same spec: the last line from before the drop. The Mac sends the lines up to it again. */
+  seenLine?: number;
 }
 
 /** A finished spec's workflow ends this long after its last update. */

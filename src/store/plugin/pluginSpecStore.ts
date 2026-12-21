@@ -144,8 +144,8 @@ export interface PluginSpecStoreOptions {
   /** How long a finished spec stays after its last call (tests set less). */
   graceMs?: number;
   now?: () => Date;
-  /** After a write of a spec. `messages`: its inboxes changed. It must not throw. */
-  changed?: (state: SpecWorkflowState, messages: boolean) => Promise<void>;
+  /** After a write of a spec. `messages`: its inboxes changed. `was`: the state before. It must not throw. */
+  changed?: (state: SpecWorkflowState, messages: boolean, was: SpecWorkflowState | null) => Promise<void>;
   /** After the end of a finished spec: its document is gone. It must not throw. */
   closed?: (spec: SpecRef, shipped: boolean) => Promise<void>;
 }
@@ -156,10 +156,11 @@ interface Told {
   state: SpecWorkflowState;
   /** The inboxes changed: the thread needs a merge. */
   messages: boolean;
+  was: SpecWorkflowState | null;
 }
 
 function tell(before: SpecWorkflowState | null, state: SpecWorkflowState): Told {
-  return { state, messages: threadMark(before) !== threadMark(state) };
+  return { state, messages: threadMark(before) !== threadMark(state), was: before };
 }
 
 /** The stream of a spec's events. */
@@ -253,7 +254,7 @@ export class PluginSpecStore implements SpecStore {
 
   /** Tell the phone store about a write, in the spec's queue: the changes come in order. */
   private async tellChange(told: Told | null): Promise<void> {
-    if (told) await this.o.changed?.(told.state, told.messages);
+    if (told) await this.o.changed?.(told.state, told.messages, told.was);
   }
 
   private async append(spec: SpecRef, events: NewEvent[]): Promise<void> {

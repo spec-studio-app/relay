@@ -3,8 +3,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { THREAD_KEEP, THREAD_MAX_BYTES, mergeThread, threadMark, type ThreadState } from "../src/rules/threadRules.js";
-import { applyAck, applyPhoneSend, applySend, applySync, applyState, isDone, specMemo } from "../src/rules/specRules.js";
-import { initialSpecState, type SpecWorkflowState } from "../src/rules/types.js";
+import { applyAck, applyGone, applyPhoneSend, applySend, applySync, applyState, isDone, specMemo } from "../src/rules/specRules.js";
+import { hasNewer } from "../src/rules/inboxRules.js";
+import { COORDINATOR_KEEP, initialSpecState, type SpecWorkflowState } from "../src/rules/types.js";
 import { chatFacts, lineOf, parseThread, readUpTo, initialPhone, rowOf, sortRows, specFacts, unreadOf, type Row } from "../src/rules/phoneRules.js";
 import { initialBenchState } from "../src/rules/types.js";
 import { threadInfo } from "../src/rules/threadRules.js";
@@ -125,6 +126,58 @@ test("a spec that is made again starts with an empty thread, and a message for t
     applySync(s, { lines: [say(2, "new", "2026-12-20T10:02:00Z")], at: env.now() }, env);
     assert.deepEqual(merge(old, s).thread!.messages.map((m) => m.id), ["new"], name);
   }
+});
+
+test("a spec folder that goes away and comes back is the same spec: its thread and its waiting messages stay", () => {
+  const first = (s: SpecWorkflowState, state: Record<string, unknown> | null, more: ReturnType<typeof say>[] = []) =>
+    applySync(s, { lines: [say(1, "one", "2026-12-20T10:00:00Z"), ...more], first: true, state, turn: null, at: env.now() }, env);
+  const made = (createdAt: string | undefined) => state({ createdAt });
+  const at = "2026-11-01T00:00:00Z";
+  const cases: [string, Record<string, unknown>, Record<string, unknown> | null, boolean][] = [
+    ["the same createdAt", made(at), made(at), true],
+    ["no createdAt before", made(undefined), made(at), true],
+    ["no createdAt after", made(at), made(undefined), true],
+    ["no state after", made(at), null, true],
+    ["another createdAt", made(at), made("2026-12-01T00:00:00Z"), false],
+  ];
+  for (const [name, before, after, same] of cases) {
+    const s = spec();
+    first(s, before);
+    applyPhoneSend(s, { id: "p1", text: "One", at: "2026-12-20T10:01:00Z", phone: {} });
+    applySend(s, { id: "ai", text: "Two", at: "2026-12-20T10:02:00Z" });
+    const old = merge(null, s).thread!;
+    applyGone(s, { at: env.now() }, env);
+    assert.equal(s.mac.messages.length, 0, name);
+    assert.equal(s.coordinator.messages.filter((m) => /no longer exists/.test(m.text)).length, 2, name);
+    first(s, after);
+    assert.equal(s.finished || s.dropped, false, name);
+    const back = merge(old, s);
+    if (!same) {
+      assert.deepEqual([s.mac.messages, back.thread], [[], null], name);
+      continue;
+    }
+    assert.deepEqual(s.mac.messages.map((m) => m.id), ["p1", "ai"], name);
+    assert.deepEqual([back.changed, back.thread], [[], old], name);
+    // Claude AI does not read that a waiting message failed, and its next read waits for a new message.
+    assert.ok(!s.coordinator.messages.some((m) => /no longer exists/.test(m.text)), name);
+    assert.equal(hasNewer(s, s.coordinator.messages.at(-1)!.seq), false, name);
+    applyAck(s, { seq: s.mac.messages[0].seq }, env);
+    assert.equal(merge(old, s).thread!.messages.find((m) => m.id === "p1")!.delivery, "delivered", name);
+  }
+});
+
+test("a spec that comes back adds no old message again: one with no ID, or one that the full inbox dropped", () => {
+  const s = spec();
+  const lines = Array.from({ length: COORDINATOR_KEEP + 5 }, (_, i) => say(i + 1, `m-${i + 1}`, new Date(Date.parse("2026-12-20T10:00:00Z") + i * 1000).toISOString()));
+  delete (lines.at(-1)!.event as Record<string, unknown>).id;
+  applySync(s, { lines, first: true, state: state(), turn: null, at: env.now() }, env);
+  const old = merge(null, s).thread!;
+  applyGone(s, { at: env.now() }, env);
+  // The first sync comes in two frames.
+  applySync(s, { lines: lines.slice(0, 3), first: true, state: state(), turn: null, at: env.now() }, env);
+  const more = say(lines.length + 1, "new", "2026-12-20T11:00:00Z");
+  applySync(s, { lines: [...lines.slice(3), more], first: true, state: state(), turn: null, at: env.now() }, env);
+  assert.deepEqual(merge(old, s).changed.map((m) => m.id), ["new"]);
 });
 
 test("a thread keeps its newest 200 messages and at most 1 MB, and a removed message does not come back", () => {

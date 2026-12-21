@@ -291,6 +291,44 @@ test("R7.S1: a spec that starts to need the user during a restart of the relay g
   });
 });
 
+test("a spec folder that comes back gives no second push, also after a restart; a new spec with the slug gives its own", { skip }, async () => {
+  await world(async (w) => {
+    await w.phone("aa".repeat(32));
+    await w.say("s", 2, "Hello");
+    await w.count(1);
+    w.clock.advance(5 * 60_000);
+    await w.turn("s", yours);
+    w.clock.advance(60_000);
+    await w.count(2);
+    const hello = { line: 2, event: { kind: "message", id: "s-2", text: "Hello", t: new Date(START).toISOString() } };
+    const comeBack = (over = {}, lines: object[] = [hello]) =>
+      w.h.mirror.sync(spec("s"), { lines: [{ line: 1, event: { kind: "status" } }, ...lines] as never, first: true, state: show("s", over), turn: yours });
+    for (const restart of [false, true]) {
+      await w.h.mirror.gone(spec("s"));
+      await sleep(50);
+      if (restart) await w.restart();
+      w.clock.advance(60_000);
+      await comeBack();
+      await sleep(50);
+      w.clock.advance(120_000);
+      await w.count(2);
+    }
+    await w.h.mirror.gone(spec("s"));
+    await comeBack({ createdAt: "2026-12-20T00:00:00Z" }, []);
+    await eventually(async () => (await w.h.store.phones.pushes())?.needs[key("s")]?.done === false);
+    w.clock.advance(60_000);
+    await w.count(3);
+    // The spec no longer needs the user when it comes back: its next need is a new one.
+    await w.h.mirror.gone(spec("s"));
+    await w.h.mirror.sync(spec("s"), { lines: [{ line: 1, event: { kind: "status" } }], first: true, state: show("s", { createdAt: "2026-12-20T00:00:00Z" }), turn: working });
+    await eventually(async () => !(key("s") in ((await w.h.store.phones.pushes())?.needs ?? {})));
+    await w.h.mirror.refresh(spec("s"), { state: show("s", { createdAt: "2026-12-20T00:00:00Z" }), turn: yours as never });
+    await eventually(async () => key("s") in ((await w.h.store.phones.pushes())?.needs ?? {}));
+    w.clock.advance(60_000);
+    await w.count(4);
+  });
+});
+
 test("R11.S2: the test notification, a dead token, an error of Apple, and one more try", { skip }, async () => {
   await world(async (w) => {
     const { phone, secret, phoneId } = await w.phone("aa".repeat(32));

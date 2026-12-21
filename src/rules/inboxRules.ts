@@ -232,7 +232,8 @@ export function readCursor<M extends InboxMessage>(box: Inboxes<M>, read: ReadIn
 
 /** True when a message above the cursor exists (the end of a read's wait). */
 export function hasNewer<M extends InboxMessage>(box: Inboxes<M>, after: number): boolean {
-  return box.coordinator.nextSeq - 1 > after;
+  // Not nextSeq: the newest note can leave the inbox (a spec that comes back).
+  return (box.coordinator.messages.at(-1)?.seq ?? 0) > after;
 }
 
 /** The messages above the cursor. It moves readUpTo when it returns a newer message. */

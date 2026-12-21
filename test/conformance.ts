@@ -444,7 +444,7 @@ export function runPhoneConformance(label: string, storage: () => Promise<PhoneS
     await store.close();
   });
 
-  scenario("a thread goes when its spec is gone or is made again, and a chat has a thread too", async (s) => {
+  scenario("a thread goes when its spec is made again, and a chat has a thread too", async (s) => {
     const spec = specAddress(repo(), "back");
     const ref: ThreadRef = { kind: "spec", ...spec };
     const store = await s.open();
@@ -459,13 +459,22 @@ export function runPhoneConformance(label: string, storage: () => Promise<PhoneS
     });
     await store.specs.gone(spec);
     assert.equal(await store.phones.thread(ref), null);
-    assert.deepEqual((await store.phones.phone(phone.id))?.mutes, []);
 
-    // A new spec with the same slug: only its own messages.
+    // A new spec with the same slug: only its own messages, and no marks of the old one.
     await store.specs.sync(spec, { lines: lines(1, 1, message("new")), first: true, state: show("back", { createdAt: "2026-12-01T00:00:00Z" }), turn: turn() });
     const made = (await store.phones.thread(ref))!.thread!;
     assert.deepEqual(made.messages.map((m) => m.id), ["new"]);
     assert.equal(unreadOf((await store.phones.phone(phone.id))!, threadKey(ref), threadInfo(made)), 1);
+    assert.deepEqual((await store.phones.phone(phone.id))?.mutes, []);
+
+    // The same for a spec that had no message: its mute does not go to the new spec.
+    const quiet = specAddress(repo(), "quiet");
+    const quietKey = threadKey({ kind: "spec", ...quiet });
+    await store.specs.sync(quiet, { lines: lines(1, 1), first: true, state: show("quiet"), turn: turn() });
+    await store.phones.update(phone.id, (p) => p.mutes.push(quietKey) > 0);
+    await store.specs.gone(quiet);
+    await store.specs.sync(quiet, { lines: lines(1, 1), first: true, state: show("quiet", { createdAt: "2026-12-01T00:00:00Z" }), turn: turn() });
+    assert.deepEqual((await store.phones.phone(phone.id))?.mutes, []);
 
     // Again another spec, and no gone frame came before it.
     await store.specs.sync(spec, { lines: lines(2, 2, message("third")), first: true, state: show("back", { createdAt: "2026-12-02T00:00:00Z" }), turn: turn() });
@@ -478,6 +487,38 @@ export function runPhoneConformance(label: string, storage: () => Promise<PhoneS
     const open = await store.phones.thread({ kind: "chat", ...chat });
     assert.equal(open?.facts.title, "Wiring");
     assert.deepEqual(open?.thread?.messages.map((m) => [m.id, m.delivery]), [["c-1", null], ["0f1c2f0e-1f55-4c39-9a53-2d1f6a0f9b11", "waiting"]]);
+    await store.close();
+  });
+
+  scenario("a spec folder that comes back has the same thread, marks and waiting messages, also after a restart", async (s) => {
+    const spec = specAddress(repo(), "checkout");
+    const ref: ThreadRef = { kind: "spec", ...spec };
+    let store = await s.open();
+    const message = (n: number) => ({ kind: "message", id: `m-${n}`, text: `Message ${n}`, t: `2026-12-20T10:0${n}:00Z` });
+    const first = () => store.specs.sync(spec, { lines: lines(1, 2, message), first: true, state: show("checkout"), turn: turn() });
+    await store.phones.setCode(code("ABCD-EFGH-JKLN"));
+    const phone = (await store.phones.pair(pairCodeHash("ABCD-EFGH-JKLN"), { hash: "hash-2", name: "iPhone" }, new Date()))!;
+    await first();
+    await store.specs.send(spec, { text: "Use the second one.", phone: { id: "7f1c2f0e-1f55-4c39-9a53-2d1f6a0f9b11" } });
+    const old = (await store.phones.thread(ref))!.thread!;
+    await store.phones.update(phone.id, (p) => {
+      p.mutes = [threadKey(ref)];
+      return readUpTo(p, threadKey(ref), threadInfo(old), 1);
+    });
+    for (const restart of [false, true]) {
+      await store.specs.gone(spec);
+      assert.equal(await store.phones.thread(ref), null);
+      if (restart) {
+        await store.close();
+        store = await s.open();
+      }
+      await first();
+      const back: typeof old = (await store.phones.thread(ref))!.thread!;
+      assert.deepEqual(back, old);
+      const marks = (await store.phones.phone(phone.id))!;
+      assert.deepEqual([marks.mutes, unreadOf(marks, threadKey(ref), threadInfo(back))], [[threadKey(ref)], 1]);
+      assert.deepEqual((await store.specs.state(spec))?.mac.messages.map((m) => m.text), ["Use the second one."]);
+    }
     await store.close();
   });
 

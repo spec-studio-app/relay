@@ -8,6 +8,7 @@
 // `newId()` calls: a change in that order changes the replay of a history.
 import {
   CLOSING_TEXT,
+  COORDINATOR_KEEP,
   DROPPED_TEXT,
   EVENT_LIMIT,
   RECREATED_TEXT,
@@ -179,8 +180,45 @@ function turnOf(s: SpecWorkflowState): Turn | null {
   return s.turn ?? effectiveTurn(null, s.state);
 }
 
+/**
+ * True when the folder of a dropped spec came back: it is the same spec. With
+ * no createdAt on one side there is no proof of another spec, so the thread
+ * and its messages stay.
+ */
+function isBack(s: SpecWorkflowState, sync: SyncInput): boolean {
+  const was = s.state?.createdAt;
+  const now = sync.state?.createdAt;
+  return s.dropped === true && (typeof was !== "string" || typeof now !== "string" || was === now);
+}
+
+/** The same spec is on the Mac again: what waited at the drop waits again, and its bounce notes go. */
+function takeBack(s: SpecWorkflowState): void {
+  const held = s.held ?? [];
+  const ids = new Set(held.map((m) => m.id));
+  s.coordinator.messages = s.coordinator.messages.filter((m) => {
+    const bounce = bounceOf(m);
+    return !(bounce && ids.has(bounce.id) && bounce.reason === DROPPED_TEXT);
+  });
+  s.mac.messages = held;
+  s.seenLine = Math.max(s.seenLine ?? 0, s.line);
+  delete s.held;
+}
+
+/**
+ * True for a message line from before a drop that comes a second time, when
+ * its ID is not in the inbox: it has no ID, or the full inbox dropped it.
+ */
+function isOldLine(s: SpecWorkflowState, line: number, event: Record<string, unknown>): boolean {
+  if (line > (s.seenLine ?? 0)) return false;
+  const { messages } = s.coordinator;
+  if (!event.id) return messages.some((m) => m.text === event.text && m.createdAt === event.t);
+  return messages.length >= COORDINATOR_KEEP && Date.parse(String(event.t)) <= Date.parse(messages[0].createdAt);
+}
+
 /** The spec is another one from here on: its thread on the iPhone starts again with the next message. */
 function startThreadAgain(s: SpecWorkflowState): void {
+  delete s.held;
+  delete s.seenLine;
   s.epoch = (s.epoch ?? 0) + 1;
   s.threadFrom = s.coordinator.nextSeq;
 }
@@ -206,10 +244,14 @@ function applyLines(s: SpecWorkflowState, sync: SyncInput, env: RuleEnv): { resu
   if (lines.length > 0 && startsSpec(sync) && s.finished && s.line >= 1 && (legacy || isOtherSpec(s, sync))) {
     // The first sync on a finished run (merged or dropped, in its grace
     // period): the spec was made again on the Mac with the same slug (a new
-    // spec, or the folder came back). Start it as a new spec. The store sees
-    // that the run is no longer finished, so the grace period ends.
-    bounceMacMessages(s, RECREATED_TEXT, sync.at, env);
-    startThreadAgain(s);
+    // spec, or the folder came back). Start its lines again. A folder that came
+    // back keeps its messages; a new spec starts with none. The store sees that
+    // the run is no longer finished, so the grace period ends.
+    if (!legacy && !env.oldHistory && isBack(s, sync)) takeBack(s);
+    else {
+      bounceMacMessages(s, RECREATED_TEXT, sync.at, env);
+      startThreadAgain(s);
+    }
     s.finished = false;
     s.dropped = false;
     // A frame with no state keeps the run's last one (the folder of a
@@ -254,7 +296,7 @@ function applyLines(s: SpecWorkflowState, sync: SyncInput, env: RuleEnv): { resu
     if (event.kind === "message") s.lastMessageLine = line;
     // A message that the inbox already has (a restored spec sends its old lines
     // again after the reset of a first sync) is not added a second time.
-    if (event.kind === "message" && !hasCoordinatorMessage(s, event.id)) {
+    if (event.kind === "message" && !hasCoordinatorMessage(s, event.id) && !isOldLine(s, line, event)) {
       addSessionMessage<Message>(s, event, sync.at, env, {
         spec: specRef(s),
         stage: typeof event.stage === "string" ? event.stage : mirrorFields(s.state).stage,
@@ -331,6 +373,8 @@ export function applyGone(s: SpecWorkflowState, gone: { at: string }, env: RuleE
   if (s.dropped) return { result: { dropped: false }, changed: false };
   s.dropped = true;
   s.finished = true;
+  // The folder can come back, for example after a git checkout.
+  if (!env.oldHistory) s.held = s.mac.messages;
   // The Mac can no longer take the messages that wait for it: tell Claude AI.
   bounceMacMessages(s, DROPPED_TEXT, gone.at, env);
   return { result: { dropped: true }, changed: true };

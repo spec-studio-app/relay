@@ -252,6 +252,59 @@ test("a spec that is made again with the same slug clears the open thread, also 
   });
 });
 
+test("a spec folder that goes away and comes back: the open thread has its messages again, and the Mac gets the one that waits", { skip }, async () => {
+  const h = await harness(null, { graceMs: 60_000 });
+  let t = await h.relay();
+  try {
+    const spec = { repoKey: specAddress(REPO, "s").repoKey, slug: "s" };
+    const lines = [say(1, "one"), say(2, "two")];
+    let agent = await mac(t.base);
+    await syncSpec(agent, "s", { lines: lines.slice(0, 1) });
+    let { phone, secret, phoneId } = await openPhone(t.base);
+    phone.send({ type: "open", thread: key("s") });
+    await phone.next("thread");
+    await syncSpec(agent, "s", { lines: lines.slice(1), first: false });
+    const id = randomUUID();
+    phone.send({ type: "send", id, thread: key("s"), text: "Go on" });
+    await phone.next("sent");
+    phone.send({ type: "read", thread: key("s"), upTo: 1 });
+    phone.send({ type: "mute", thread: key("s"), on: true });
+    await eventually(async () => (await h.store.phones.phone(phoneId))?.mutes.length);
+    const all = ["one", "two", id];
+
+    agent.send({ type: "gone", spec });
+    await phone.next("row-gone");
+    phone.frames.length = 0;
+    await syncSpec(agent, "s", { lines });
+    const back = await phone.next("thread");
+    assert.deepEqual(back.messages.map((m: Frame) => m.id), all);
+    assert.equal(back.messages[2].delivery, "waiting");
+    assert.equal((await phone.next("row")).row.unread, 1);
+
+    // Again, and the relay restarts before the folder comes back.
+    agent.send({ type: "gone", spec });
+    await phone.next("row-gone");
+    await t.close();
+    t = await h.relay();
+    agent = await mac(t.base);
+    phone = await connectPhone(t.base, secret);
+    assert.deepEqual((await phone.next("welcome")).mutes, [key("s")]);
+    assert.deepEqual((await phone.next("inbox")).rows, []);
+    await syncSpec(agent, "s", { lines });
+    assert.equal((await phone.next("row")).row.unread, 1);
+    phone.send({ type: "open", thread: key("s") });
+    assert.deepEqual((await phone.next("thread")).messages.map((m: Frame) => m.id), all);
+    await agent.close();
+    agent = await mac(t.base);
+    assert.equal((await agent.next("message")).message.id, id);
+    await phone.close();
+    await agent.close();
+  } finally {
+    await t.close();
+    await h.close();
+  }
+});
+
 test("R3.S3: a read on the phone changes nothing for Claude AI", { skip }, async () => {
   await withRelay(async ({ h, t }) => {
     const { phone } = await openPhone(t.base);

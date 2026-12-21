@@ -25,6 +25,10 @@ export interface ThreadChange {
   all?: ThreadMessage[];
   /** The thread started with this change: its messages can be old ones. */
   made: boolean;
+  /** With no entry: the spec's folder is gone, and the same spec can come back. */
+  dropped?: true;
+  /** Another spec with the same slug starts with this change. */
+  again?: true;
 }
 
 export interface BoardListener {
@@ -129,7 +133,7 @@ export class Board {
     const entry = change.facts ? { facts: change.facts, info } : null;
     if (entry) this.entries.set(change.thread, entry);
     else this.entries.delete(change.thread);
-    for (const l of this.listeners) l.thread({ thread: change.thread, entry, shipped: change.shipped, messages: change.messages, ...(change.all ? { all: change.all } : {}), made: change.made });
+    for (const l of this.listeners) l.thread({ thread: change.thread, entry, shipped: change.shipped, messages: change.messages, ...(change.all ? { all: change.all } : {}), made: change.made, ...(change.dropped ? { dropped: true } : {}), ...(change.again ? { again: true } : {}) });
   }
 
   setArchived(repos: string[]): void {

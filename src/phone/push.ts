@@ -95,6 +95,7 @@ export class Pushes implements PhonePushes {
     this.record = { needs: { ...record?.needs }, messages: { ...record?.messages } };
     for (const thread of new Set([...Object.keys(this.record.needs), ...this.o.board.threads()])) {
       const known = this.record.needs[thread];
+      if (known?.dropped && !this.o.board.get(thread)) continue;
       if (!this.needsYou(thread)) delete this.record.needs[thread];
       else if (!known) {
         // No record at all: the first start of the notifications. What needed the user before it gives none.
@@ -117,6 +118,15 @@ export class Pushes implements PhonePushes {
   private changed(change: ThreadChange): void {
     const news = change.messages.filter((m) => m.from === "session" && (!change.made || this.clock.now() - Date.parse(m.at) <= NEW_MESSAGE_MS));
     if (news.length > 0) void this.message(change, news[news.length - 1]).catch(() => this.o.log({ event: "phone_push_failed", reason: "store" }));
+    const known = this.record.needs[change.thread];
+    // The folder of a spec can come back: the user then knows this need already.
+    if (change.dropped && known?.done) {
+      known.dropped = true;
+      this.save().catch(() => undefined);
+      return;
+    }
+    // The need of the old spec with this slug says nothing about the new one.
+    if (change.again) this.forget(change.thread);
     this.need(change.thread);
   }
 
@@ -125,16 +135,25 @@ export class Pushes implements PhonePushes {
   private need(thread: string): void {
     const known = this.record.needs[thread];
     if (this.needsYou(thread)) {
-      if (known) return;
+      if (known) {
+        if (!known.dropped) return;
+        delete known.dropped;
+        this.save().catch(() => undefined);
+        return;
+      }
       this.record.needs[thread] = { at: this.clock.now(), done: false };
       this.wait(thread, NEED_WAIT_MS);
     } else {
       if (!known) return;
-      delete this.record.needs[thread];
-      this.clock.clearTimeout(this.timers.get(thread));
-      this.timers.delete(thread);
+      this.forget(thread);
     }
     this.save().catch(() => undefined);
+  }
+
+  private forget(thread: string): void {
+    delete this.record.needs[thread];
+    this.clock.clearTimeout(this.timers.get(thread));
+    this.timers.delete(thread);
   }
 
   private wait(thread: string, ms: number): void {

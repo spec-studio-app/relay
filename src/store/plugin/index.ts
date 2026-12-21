@@ -236,7 +236,7 @@ export async function openPluginStore(
   });
   const specs: PluginSpecStore = new PluginSpecStore(docs, {
     deployId: config.deployId,
-    changed: (state, messages) => phones.specChanged(state, messages),
+    changed: (state, messages, was) => phones.specChanged(state, messages, was),
     closed: (spec, shipped) => phones.specClosed(spec, shipped),
     log: o.log,
     removeAttachments: (input) => activities.removeAttachments(input),

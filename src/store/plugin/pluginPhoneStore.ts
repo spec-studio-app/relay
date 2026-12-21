@@ -214,10 +214,16 @@ export class PluginPhoneStore implements PhoneStore {
   // ---- threads ----
 
   /** After a write of a spec, in the spec's queue. Never throws. */
-  async specChanged(state: SpecWorkflowState, messages: boolean): Promise<void> {
+  async specChanged(state: SpecWorkflowState, messages: boolean, was: SpecWorkflowState | null): Promise<void> {
     const facts = specFacts(state);
-    if (state.dropped) await this.end(facts.thread, false);
-    else await this.follow(facts, state, messages);
+    if (state.dropped) {
+      // The folder can come back: the thread and the phones' marks stay until the spec closes.
+      await this.queue.run(facts.thread, async () => this.emitGone(facts.thread, false, { dropped: true }));
+      return;
+    }
+    const back = was?.dropped === true;
+    const again = was !== null && (was.epoch ?? 0) !== (state.epoch ?? 0);
+    await this.follow(facts, state, messages || back, { back, again });
   }
 
   /** After the end of a finished spec. Never throws. */
@@ -231,29 +237,35 @@ export class PluginPhoneStore implements PhoneStore {
     if (facts) await this.follow(facts, state, messages);
   }
 
-  private follow(facts: Facts, source: ThreadSource, messages: boolean): Promise<void> {
+  private follow(facts: Facts, source: ThreadSource, messages: boolean, start = { back: false, again: false }): Promise<void> {
     return this.queue.run(facts.thread, async () => {
-      const merged = messages ? await this.merge(facts.thread, source).catch(() => null) : null;
+      const merged = messages ? await this.merge(facts.thread, source, start.again).catch(() => null) : null;
       if (messages && !merged) this.o.log({ event: "thread_merge_failed" });
-      this.tell(facts, merged);
+      this.tell(facts, merged, start);
     });
   }
 
   /** Tell a change of a thread, in the thread's queue: older facts never come after newer ones. */
-  private tell(facts: Facts, merged: Merged | null): void {
+  private tell(facts: Facts, merged: Merged | null, start = { back: false, again: false }): void {
     this.emit({
       type: "thread",
       thread: facts.thread,
       facts,
       shipped: facts.shipped,
       messages: merged?.changed ?? [],
-      ...(merged?.reordered || merged?.again ? { all: merged.thread?.messages ?? [] } : {}),
+      // A dropped spec that comes back: a phone with the open thread needs all of it.
+      ...(merged && (merged.reordered || merged.again || start.back) ? { all: merged.thread?.messages ?? [] } : {}),
       ...(merged ? { info: merged.thread ? threadInfo(merged.thread) : null } : {}),
       made: merged?.made ?? false,
+      ...(start.again ? { again: true } : {}),
     });
   }
 
-  /** The spec is gone or closed: its thread goes, with the phones' marks of it. */
+  private emitGone(thread: string, shipped: boolean, more: { dropped?: true } = {}): void {
+    this.emit({ type: "thread", thread, facts: null, shipped, messages: [], info: null, made: false, ...more });
+  }
+
+  /** The spec is closed: its thread goes, with the phones' marks of it. */
   private async end(thread: string, shipped: boolean): Promise<void> {
     try {
       await this.queue.run(thread, () => this.change<ThreadState, void>(THREADS, thread, (state) => ({ ...(state ? { state: null } : {}), result: undefined })));
@@ -261,7 +273,7 @@ export class PluginPhoneStore implements PhoneStore {
     } catch {
       this.o.log({ event: "thread_remove_failed" });
     }
-    this.emit({ type: "thread", thread, facts: null, shipped, messages: [], info: null, made: false });
+    this.emitGone(thread, shipped);
   }
 
   /**
@@ -269,12 +281,12 @@ export class PluginPhoneStore implements PhoneStore {
    * the read of the state; a removal comes after the write that causes it. So an
    * older state never brings back a thread that is gone.
    */
-  private async merge(thread: string, source: ThreadSource): Promise<Merged> {
+  private async merge(thread: string, source: ThreadSource, otherSpec = false): Promise<Merged> {
     let again = false;
     const result = await this.change<ThreadState, MergeResult>(THREADS, thread, (old) => {
       const merged = mergeThread(old, source, { deployId: this.o.deployId, thread }, randomUUID);
-      again = old !== null && merged.thread?.gen !== old.gen;
-      if (again && !merged.thread) return { state: null, result: merged };
+      again = old ? merged.thread?.gen !== old.gen : otherSpec;
+      if (old && again && !merged.thread) return { state: null, result: merged };
       return { ...(merged.changed.length > 0 ? { state: merged.thread } : {}), result: merged };
     });
     // The spec was made again: the phones' marks belong to the old one.

@@ -196,15 +196,26 @@ export type PhoneChange =
       info?: ThreadInfo | null;
       /** The thread started with this change, so its messages can be old ones. */
       made: boolean;
+      /** With null facts: the spec's folder is gone, and the same spec can come back. */
+      dropped?: true;
+      /** Another spec with the same slug starts with this change. */
+      again?: true;
     }
   | { type: "phone"; phone: PhoneState }
   | { type: "phone-gone"; id: string }
   | { type: "areas"; areas: Area[] };
 
+export interface PushNeed {
+  at: number;
+  done: boolean;
+  /** The spec is dropped. When the same spec comes back, the user knows its need already. */
+  dropped?: true;
+}
+
 /** The state of the pushes: what a restart must not send again. */
 export interface PushRecord {
   /** The threads that need the user: since when the relay knows it, and whether its notification is done. */
-  needs: Record<string, { at: number; done: boolean }>;
+  needs: Record<string, PushNeed>;
   /** The time of the last message notification, by `<phone ID> <thread>`. */
   messages: Record<string, number>;
 }

@@ -392,7 +392,7 @@ A restart loses no message and no sign-in.
 For the iPhone app, the relay also keeps:
 
 - each paired phone: its name, the hash of its secret, its device token, its settings, its muted threads, what it read, and its newest 50 notifications;
-- a thread for each open spec and each chat: the newest 200 messages, and at most 1 MB. The thread of a dropped spec goes at once, and the thread of a merged spec goes with the data of the spec;
+- a thread for each open spec and each chat: the newest 200 messages, and at most 1 MB. The thread of a dropped or merged spec goes with the data of the spec. When the folder of a dropped spec comes back before that, the thread is there again;
 - the areas of the Mac (for the colors), the time of the Mac's last contact, and which notifications went out.
 
 ### The documents in the plugin
