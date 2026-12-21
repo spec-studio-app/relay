@@ -228,10 +228,16 @@ export class PluginPhoneStore implements PhoneStore {
     if (facts) await this.follow(facts, state, messages);
   }
 
-  private async follow(facts: Facts, source: ThreadSource, messages: boolean): Promise<void> {
-    let merged: MergeResult | null = null;
-    if (messages) merged = await this.merge(facts.thread, async () => source).catch(() => null);
-    if (messages && !merged) this.o.log({ event: "thread_merge_failed" });
+  private follow(facts: Facts, source: ThreadSource, messages: boolean): Promise<void> {
+    return this.queue.run(facts.thread, async () => {
+      const merged = messages ? await this.merge(facts.thread, source).catch(() => null) : null;
+      if (messages && !merged) this.o.log({ event: "thread_merge_failed" });
+      this.tell(facts, merged);
+    });
+  }
+
+  /** Tell a change of a thread, in the thread's queue: older facts never come after newer ones. */
+  private tell(facts: Facts, merged: MergeResult | null): void {
     this.emit({
       type: "thread",
       thread: facts.thread,
@@ -256,25 +262,21 @@ export class PluginPhoneStore implements PhoneStore {
   }
 
   /**
-   * Merge the state into the thread. The state is read in the thread's queue,
-   * and a removal comes after the write that causes it. So an older state never
-   * brings back a thread that is gone. Null: there is no such spec or chat.
+   * Merge the state into the thread. It runs in the thread's queue, and so does
+   * the read of the state; a removal comes after the write that causes it. So an
+   * older state never brings back a thread that is gone.
    */
-  private merge(thread: string, read: () => Promise<ThreadSource | null>): Promise<MergeResult | null> {
-    return this.queue.run(thread, async () => {
-      const source = await read();
-      if (!source) return null;
-      let again = false;
-      const result = await this.change<ThreadState, MergeResult>(THREADS, thread, (old) => {
-        const merged = mergeThread(old, source, { deployId: this.o.deployId, thread }, randomUUID);
-        again = old !== null && merged.thread?.gen !== old.gen;
-        if (again && !merged.thread) return { state: null, result: merged };
-        return { ...(merged.changed.length > 0 ? { state: merged.thread } : {}), result: merged };
-      });
-      // The spec was made again: the phones' marks belong to the old one.
-      if (again) await this.forgetMarks(thread);
-      return result;
+  private async merge(thread: string, source: ThreadSource): Promise<MergeResult> {
+    let again = false;
+    const result = await this.change<ThreadState, MergeResult>(THREADS, thread, (old) => {
+      const merged = mergeThread(old, source, { deployId: this.o.deployId, thread }, randomUUID);
+      again = old !== null && merged.thread?.gen !== old.gen;
+      if (again && !merged.thread) return { state: null, result: merged };
+      return { ...(merged.changed.length > 0 ? { state: merged.thread } : {}), result: merged };
     });
+    // The spec was made again: the phones' marks belong to the old one.
+    if (again) await this.forgetMarks(thread);
+    return result;
   }
 
   private async forgetMarks(thread: string): Promise<void> {
@@ -288,15 +290,18 @@ export class PluginPhoneStore implements PhoneStore {
     }
   }
 
-  async thread(ref: ThreadRef): Promise<OpenThread | null> {
-    let facts: Facts | null = null;
-    const merged = await this.merge(threadKey(ref), async () => {
+  thread(ref: ThreadRef): Promise<OpenThread | null> {
+    const key = threadKey(ref);
+    return this.queue.run(key, async () => {
       const state = ref.kind === "spec" ? await this.o.specs().state(ref) : await this.o.benches().get(ref);
       if (!state) return null;
-      facts = "spec" in state ? (state.dropped ? null : specFacts(state)) : chatFacts(state);
-      return facts ? state : null;
+      const facts = "spec" in state ? (state.dropped ? null : specFacts(state)) : chatFacts(state);
+      if (!facts) return null;
+      const merged = await this.merge(key, state);
+      // This merge can be the first one that sees a message: after a merge that failed, or before the one of the write.
+      if (merged.changed.length > 0) this.tell(facts, merged);
+      return { facts, thread: merged.thread };
     });
-    return merged && facts ? { facts, thread: merged.thread } : null;
   }
 
   async threads(): Promise<OpenThread[]> {

@@ -6,7 +6,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import type { ListedSpec, RelayConfigStore, SpecStore } from "../src/store/types.js";
+import type { ListedSpec, PhoneChange, RelayConfigStore, SpecStore } from "../src/store/types.js";
+import { PluginError } from "../src/vendor/plugin-sdk/index.js";
 import type { ListFilter } from "../src/rules/specRules.js";
 import type { Message, Turn } from "../src/rules/types.js";
 import { readUpTo, threadKey, unreadOf, type ThreadRef } from "../src/rules/phoneRules.js";
@@ -477,6 +478,57 @@ export function runPhoneConformance(label: string, storage: () => Promise<PhoneS
     const open = await store.phones.thread({ kind: "chat", ...chat });
     assert.equal(open?.facts.title, "Wiring");
     assert.deepEqual(open?.thread?.messages.map((m) => [m.id, m.delivery]), [["c-1", null], ["0f1c2f0e-1f55-4c39-9a53-2d1f6a0f9b11", "waiting"]]);
+    await store.close();
+  });
+
+  scenario("R7.S3: a read of a thread that merges a new message tells it, with the newest facts last", async (s) => {
+    const spec = specAddress(repo(), "told");
+    const ref: ThreadRef = { kind: "spec", ...spec };
+    const store = await s.open();
+    const message = (n: number) => ({ kind: "message", id: `m-${n}`, text: `Message ${n}`, t: `2026-12-20T10:0${n}:00Z` });
+    await store.specs.sync(spec, { lines: lines(1, 1, message), first: true, state: show("told"), turn: turn() });
+    // The merge after the write fails: the next read of the thread takes the message.
+    const { state } = store.client;
+    const get = state.get;
+    state.get = async (params) => {
+      if (params.collection === "threads") throw new PluginError("unavailable", "The plugin does not run now.");
+      return get.call(state, params);
+    };
+    await store.specs.sync(spec, { lines: lines(2, 2, message), state: show("told"), turn: turn() });
+    state.get = get;
+    const changes: PhoneChange[] = [];
+    store.phones.watch((change) => changes.push(change));
+    await store.phones.thread(ref);
+    await store.phones.thread(ref);
+    assert.deepEqual(changes.map((c) => c.type === "thread" && [c.messages.map((m) => m.id), c.info?.last, c.made]), [[["m-2"], 2, false]]);
+
+    // A read that began before a change of the state does not tell its older facts after it.
+    changes.length = 0;
+    state.get = async (params) => {
+      if (params.collection === "threads") throw new PluginError("unavailable", "The plugin does not run now.");
+      return get.call(state, params);
+    };
+    await store.specs.sync(spec, { lines: lines(3, 3, message), state: show("told"), turn: turn() });
+    changes.length = 0;
+    let go = () => {};
+    const held = new Promise<void>((resolve) => (go = resolve));
+    let reads = () => {};
+    const reading = new Promise<void>((resolve) => (reads = resolve));
+    state.get = async (params) => {
+      if (params.collection === "threads") {
+        reads();
+        await held;
+      }
+      return get.call(state, params);
+    };
+    const read = store.phones.thread(ref);
+    await reading;
+    const refresh = store.specs.refresh(spec, { state: show("told", { statusNote: "Newer" }), turn: turn({ turn: "yours", needsYou: true }) });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    go();
+    await Promise.all([read, refresh]);
+    state.get = get;
+    assert.deepEqual(changes.map((c) => c.type === "thread" && [c.facts?.note, c.messages.map((m) => m.id)]), [[null, ["m-3"]], ["Newer", []]]);
     await store.close();
   });
 
