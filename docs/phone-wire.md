@@ -28,7 +28,7 @@ A relay before 0.11.0 answers 404 to `POST /agent/phones/code`. The Mac then say
 | `POST /phone/pair` `{ "code", "name" }` (no secret) | 200 `{ "secret", "phoneId", "relayVersion" }`. 403 for a wrong, used or old code. 429 after too many wrong codes. |
 | `POST /phone/unpair` | 204. The phone removes itself. |
 | `GET /phone/summary` | 200 `{ "at", "needsYou": <count>, "top": <row> or null, "mac": <mac> }`. For the widget. |
-| `GET /phone/notice/:id` | 200 `{ "thread", "kind", "title", "body" }`. 404 when the notice is gone or belongs to another phone. |
+| `GET /phone/notice/:id` | 200 `{ "thread", "kind", "title", "body" }`. `thread` is null for the test notification. 404 when the notice is gone or belongs to another phone. |
 
 The phone sends `Authorization: Bearer <phone secret>`. 401 means that the phone is not paired any more: the app deletes its data. 503 means that the store is not available: the app keeps its data and tries again.
 

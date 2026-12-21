@@ -119,6 +119,14 @@ export class PhoneHub {
     return { online: this.o.agent.connected, lastSeenAt: this.o.agent.lastSeenAt?.toISOString() ?? this.o.board.macSeen };
   }
 
+  /** What the widget shows: how many rows need the user, and the first of them. */
+  async summary(phoneId: string): Promise<object> {
+    await this.o.board.ready();
+    const phone = this.o.board.phones.get(phoneId);
+    const rows = phone ? this.o.board.rows(phone).filter((row) => row.group === "needsYou") : [];
+    return { at: this.o.now().toISOString(), needsYou: rows.length, top: rows[0] ?? null, mac: this.mac() };
+  }
+
   private keepMacSeen(): void {
     const at = this.o.agent.lastSeenAt;
     if (at) this.o.store.setMacSeen(at).catch(() => this.o.log({ event: "mac_seen_failed" }));

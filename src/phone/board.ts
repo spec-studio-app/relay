@@ -29,6 +29,8 @@ export interface BoardListener {
   thread(change: ThreadChange): void;
   /** Colors or archived repos changed: each row can be another one. */
   all(): void;
+  /** The board has the whole store now. */
+  loaded?(): void;
   phone?(phone: PhoneState): void;
   phoneGone?(id: string): void;
 }
@@ -96,6 +98,7 @@ export class Board {
     for (const open of threads) if (!this.touched.has(open.facts.thread)) this.put(open);
     this.macSeen ??= macSeen;
     this.loaded = true;
+    for (const l of this.listeners) l.loaded?.();
   }
 
   private apply(change: PhoneChange): void {

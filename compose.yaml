@@ -47,6 +47,12 @@ services:
       BUCKET_ACCESS_KEY: ${BUCKET_ACCESS_KEY:-}
       BUCKET_SECRET_KEY: ${BUCKET_SECRET_KEY:-}
       BUCKET_REGION: ${BUCKET_REGION:-}
+      # The notifications of the iPhone app (optional): the text of the .p8 key with
+      # \n for each line break, its key ID and the team ID. Set all three, or none.
+      APNS_KEY: "${APNS_KEY:-}"
+      APNS_KEY_ID: ${APNS_KEY_ID:-}
+      APNS_TEAM_ID: ${APNS_TEAM_ID:-}
+      APNS_TOPIC: ${APNS_TOPIC:-}
       ATTACHMENT_MAX_BYTES: ${ATTACHMENT_MAX_BYTES:-}
       UI_ORIGIN: ${UI_ORIGIN:-}
       EXTRA_REDIRECT_URIS: ${EXTRA_REDIRECT_URIS:-}

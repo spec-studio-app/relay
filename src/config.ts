@@ -1,6 +1,7 @@
 // Every setting of the relay comes from the environment. A setting that is
 // missing or not valid stops the start with an error that names the setting.
 // An error never holds the value of a setting, because many values are secrets.
+import { createPrivateKey } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 export const DEFAULT_PORT = 8760;
@@ -55,6 +56,18 @@ export interface TemporalSettings {
   taskQueue: string;
 }
 
+/** The bundle ID of the iPhone app. */
+export const DEFAULT_APNS_TOPIC = "io.loomis.specstudio";
+
+/** Apple's push service, for the notifications of the iPhone app. */
+export interface ApnsSettings {
+  /** The text of the .p8 key. */
+  key: string;
+  keyId: string;
+  teamId: string;
+  topic: string;
+}
+
 export interface BucketSettings {
   endpoint: string;
   name: string;
@@ -91,6 +104,8 @@ export interface Config {
   /** The Temporal settings: only with RELAY_STORE=temporal (plugin-temporal and the one-time handoff). */
   temporal: TemporalSettings | null;
   bucket: BucketSettings | null;
+  /** Null: the relay sends no notifications. */
+  apns: ApnsSettings | null;
   attachmentMaxBytes: number;
   /** The payload codec keys: only with RELAY_STORE=temporal (the codec endpoints). */
   payloadKeys: PayloadKeys | null;
@@ -192,6 +207,23 @@ function temporalSettings(env: Env, deployId: string): TemporalSettings {
   }
   const taskQueue = value(env, "TASK_QUEUE") ?? `relay-${deployId}`;
   return { address, namespace, auth, apiKey, tlsCert, tlsKey, taskQueue };
+}
+
+/** The APNs settings, all three or none. The error names a setting and never its value. */
+function apnsSettings(env: Env): ApnsSettings | null {
+  const names = ["APNS_KEY", "APNS_KEY_ID", "APNS_TEAM_ID"] as const;
+  const missing = names.filter((name) => value(env, name) === undefined);
+  if (missing.length === names.length) return null;
+  if (missing.length > 0) {
+    throw new ConfigError(`Missing APNs settings: ${missing.join(", ")}. Set APNS_KEY, APNS_KEY_ID and APNS_TEAM_ID, or none of them.`);
+  }
+  const key = value(env, "APNS_KEY")!.replace(/\\n/g, "\n");
+  try {
+    if (createPrivateKey(key).asymmetricKeyType !== "ec") throw new Error();
+  } catch {
+    throw new ConfigError("APNS_KEY is not a valid key. Set it to the text of the .p8 file from Apple.");
+  }
+  return { key, keyId: value(env, "APNS_KEY_ID")!, teamId: value(env, "APNS_TEAM_ID")!, topic: value(env, "APNS_TOPIC") ?? DEFAULT_APNS_TOPIC };
 }
 
 function bucketSettings(env: Env): BucketSettings | null {
@@ -391,6 +423,7 @@ export function loadConfig(env: Env): Config {
   const dataDir = value(env, "RELAY_DATA_DIR") ?? DEFAULT_DATA_DIR;
   const temporal = store === "temporal" ? temporalSettings(env, deployId) : null;
   const bucket = bucketSettings(env);
+  const apns = apnsSettings(env);
   const payloadKeys = store === "temporal" ? parsePayloadKeys(value(env, "PAYLOAD_KEYS")!) : null;
   const chosen =
     plugin ??
@@ -415,6 +448,7 @@ export function loadConfig(env: Env): Config {
     dataDir,
     temporal,
     bucket,
+    apns,
     attachmentMaxBytes: positiveInt(env, "ATTACHMENT_MAX_BYTES", DEFAULT_ATTACHMENT_MAX_BYTES),
     payloadKeys,
     uiOrigin,

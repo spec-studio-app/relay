@@ -23,6 +23,8 @@ export interface PhoneRoutesOptions {
   log: Logger;
   /** True when the phone has an open socket. */
   connected?: (phoneId: string) => boolean;
+  /** The widget's data for this phone. */
+  summary?: (phoneId: string) => Promise<object>;
   /** After a new phone paired. */
   paired?: (phoneId: string) => Promise<void>;
 }
@@ -135,6 +137,23 @@ export function phoneRouter(o: PhoneRoutesOptions): Router {
       unavailable(res, error);
     }
   });
+
+  router.get(
+    "/phone/summary",
+    forPhone(async (phoneId, _req, res) => {
+      if (!o.summary) return void res.status(404).end();
+      res.json(await o.summary(phoneId));
+    }),
+  );
+
+  router.get(
+    "/phone/notice/:id",
+    forPhone(async (phoneId, req, res) => {
+      const notice = (await o.store.phone(phoneId))?.notices.find((n) => n.id === req.params.id);
+      if (!notice) return void res.status(404).end();
+      res.json({ thread: notice.thread, kind: notice.kind, title: notice.title, body: notice.body });
+    }),
+  );
 
   router.post(
     "/phone/unpair",

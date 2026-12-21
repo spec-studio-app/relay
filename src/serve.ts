@@ -9,6 +9,7 @@ import { MessageTools } from "./messages.js";
 import { Attachments } from "./attachments.js";
 import { openStore, storeReasonText } from "./store/index.js";
 import { storeAgentBackend, storeOAuthStore } from "./store/adapters.js";
+import { ApnsClient } from "./phone/apns.js";
 import { StoreGate } from "./store/gate.js";
 import type { PluginStoreOptions } from "./store/plugin/index.js";
 
@@ -78,6 +79,7 @@ export async function serve(
       benches: gate.benches,
       attachments,
       archivedRepos: async () => (await gate.config.archivedRepos())?.repos ?? null,
+      apns: config.apns ? new ApnsClient({ settings: config.apns }) : null,
     },
     localTools: (hub) =>
       new MessageTools({

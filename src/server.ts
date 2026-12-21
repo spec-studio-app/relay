@@ -26,7 +26,9 @@ import {
 import { consoleLogger, type Logger } from "./log.js";
 import { PairLimit } from "./pairLimit.js";
 import { Board } from "./phone/board.js";
-import { NO_PUSHES_TEXT, PhoneHub, type PhoneHubOptions } from "./phone/hub.js";
+import type { ApnsClient } from "./phone/apns.js";
+import { PhoneHub, type PhoneHubOptions } from "./phone/hub.js";
+import { NO_PUSHES, Pushes, type Clock } from "./phone/push.js";
 import { phoneRouter } from "./phone/routes.js";
 import type { Attachments } from "./attachments.js";
 import type { PhoneStore } from "./store/types.js";
@@ -96,6 +98,10 @@ export interface PhoneDeps {
   attachments: Attachments;
   /** The archived repo paths that the Mac sent last, or null when it sent no list. */
   archivedRepos: () => Promise<string[] | null>;
+  /** Apple's push service, or null when the relay has no APNs key. */
+  apns?: Pick<ApnsClient, "send"> | null;
+  /** The clock of the notifications (the tests give their own). */
+  pushClock?: Clock;
 }
 
 export interface Relay {
@@ -243,10 +249,12 @@ export function createRelay(config: RelayConfig): Relay {
 
   let phoneHub: PhoneHub | null = null;
   let board: Board | null = null;
+  let pushes: Pushes | null = null;
   if (config.phones && config.agentBackend) {
     const backend = config.agentBackend;
     const phones = config.phones;
     const theBoard = (board = new Board({ store: phones.store, archivedRepos: phones.archivedRepos, log }));
+    if (phones.apns) pushes = new Pushes({ store: phones.store, board: theBoard, apns: phones.apns, log, clock: phones.pushClock });
     const theHub = (phoneHub = new PhoneHub({
       store: phones.store,
       board: theBoard,
@@ -254,7 +262,7 @@ export function createRelay(config: RelayConfig): Relay {
       benches: phones.benches,
       attachments: phones.attachments,
       agent: hub,
-      pushes: { enabled: false, test: async () => NO_PUSHES_TEXT },
+      pushes: pushes ?? NO_PUSHES,
       now,
       log,
       pingIntervalMs: config.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS,
@@ -268,6 +276,7 @@ export function createRelay(config: RelayConfig): Relay {
         now,
         log,
         connected: (id) => theHub.connected(id),
+        summary: (id) => theHub.summary(id),
         paired: (id) => theBoard.startCursors(id),
       }),
     );
@@ -398,6 +407,7 @@ export function createRelay(config: RelayConfig): Relay {
     close() {
       hub.close();
       phoneHub?.close();
+      pushes?.close();
       board?.close();
     },
   };
