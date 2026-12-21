@@ -96,8 +96,12 @@ export class Pushes implements PhonePushes {
     for (const thread of new Set([...Object.keys(this.record.needs), ...this.o.board.threads()])) {
       const known = this.record.needs[thread];
       if (!this.needsYou(thread)) delete this.record.needs[thread];
-      // It needed the user before this start, and no record says more: no notification.
-      else if (!known) this.record.needs[thread] = { at: this.clock.now(), done: true };
+      else if (!known) {
+        // No record at all: the first start of the notifications. What needed the user before it gives none.
+        // A record with no such need: the need started while the relay did not listen, and its minute starts now.
+        if (record) this.need(thread);
+        else this.record.needs[thread] = { at: this.clock.now(), done: true };
+      }
       else if (!known.done) this.wait(thread, known.at + NEED_WAIT_MS - this.clock.now());
     }
     this.started = true;

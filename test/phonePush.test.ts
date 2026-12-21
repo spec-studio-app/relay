@@ -247,7 +247,7 @@ test("R7.S5: the kind and the mute hold for one phone of two; a chat has its own
   });
 });
 
-test("a restart of the relay: no second push, the wait goes on, and an old need with no record gives none", { skip }, async () => {
+test("a restart of the relay: no second push, the wait goes on, and the first start after the update gives none for an old need", { skip }, async () => {
   await world(async (w) => {
     await w.phone("aa".repeat(32));
     await w.turn("s", yours);
@@ -262,12 +262,31 @@ test("a restart of the relay: no second push, the wait goes on, and an old need 
     await w.h.mirror.refresh(spec("s"), { state: show("s"), turn: yours });
     w.clock.advance(120_000);
     await w.count(1);
-    // The relay before the update wrote no record of its needs.
+    // The relay before the update wrote no record at all.
     await w.t.close();
-    await w.h.store.phones.setPushes({ needs: {}, messages: {} });
+    const { state } = w.h.store.client;
+    const record = await state.get({ collection: "phone-relay", key: "pushes" });
+    assert.ok(record.exists);
+    await state.delete({ collection: "phone-relay", key: "pushes", expectedVersion: record.version });
     await w.restart();
     await eventually(async () => (await w.h.store.phones.pushes())?.needs[key("s")]?.done);
     w.clock.advance(120_000);
+    await w.count(1);
+  });
+});
+
+test("R7.S1: a spec that starts to need the user during a restart of the relay gives its notification after a minute", { skip }, async () => {
+  await world(async (w) => {
+    await w.phone("aa".repeat(32));
+    // The first start wrote its record, with no need.
+    await eventually(async () => w.h.store.phones.pushes());
+    await w.t.close();
+    await w.h.mirror.refresh(spec("s"), { state: show("s"), turn: yours });
+    await w.restart();
+    await eventually(async () => (await w.h.store.phones.pushes())?.needs[key("s")]);
+    w.clock.advance(59_000);
+    await w.count(0);
+    w.clock.advance(1_000);
     await w.count(1);
   });
 });
