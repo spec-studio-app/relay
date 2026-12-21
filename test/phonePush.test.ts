@@ -307,6 +307,11 @@ test("R11.S2: the test notification, a dead token, an error of Apple, and one mo
     let calls = 0;
     w.apple.state.answer = () => (++calls === 1 ? { status: 503, reason: "ServiceUnavailable" } : { status: 200 });
     assert.equal((await tested()).ok, true, "the second try passed");
+    // Apple can have the first one already: with one collapse ID, the iPhone shows the two as one.
+    const [one, first, second] = w.apple.pushes.map((p) => p.headers["apns-collapse-id"]);
+    assert.ok(first);
+    assert.equal(first, second);
+    assert.notEqual(one, first, "another notification has another ID");
     w.apple.state.answer = () => ({ status: 400, reason: "TopicDisallowed" });
     assert.equal((await tested()).text, "Apple refused the notification: TopicDisallowed.");
     assert.notEqual((await w.h.store.phones.phone(phoneId))?.push, null);

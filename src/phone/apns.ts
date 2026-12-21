@@ -2,7 +2,7 @@
 // token. No dependency: Node's http2 and crypto do the work. Nothing here logs
 // a device token or the key.
 import { connect } from "node:http2";
-import { createPrivateKey, sign, type KeyObject } from "node:crypto";
+import { createPrivateKey, randomUUID, sign, type KeyObject } from "node:crypto";
 import type { ApnsSettings } from "../config.js";
 
 export type ApnsEnvironment = "development" | "production";
@@ -48,16 +48,18 @@ export class ApnsClient {
 
   /** Send one alert. It tries a second time after no answer, an error of Apple's server, or an old token. */
   async send(device: { token: string; environment: ApnsEnvironment }, payload: object): Promise<ApnsResult> {
-    const first = await this.post(device, payload);
+    // With no answer, Apple can have the first alert: one collapse ID lets the iPhone show the two as one.
+    const collapseId = randomUUID();
+    const first = await this.post(device, payload, collapseId);
     if (first.ok) return first;
     const expired = first.reason === "ExpiredProviderToken";
     if (first.status !== 0 && first.status < 500 && !expired) return first;
     if (expired) this.token = { at: 0, value: "" };
     await new Promise((resolve) => setTimeout(resolve, this.o.retryMs ?? RETRY_MS));
-    return this.post(device, payload);
+    return this.post(device, payload, collapseId);
   }
 
-  private post(device: { token: string; environment: ApnsEnvironment }, payload: object): Promise<ApnsResult> {
+  private post(device: { token: string; environment: ApnsEnvironment }, payload: object, collapseId: string): Promise<ApnsResult> {
     return new Promise((resolve) => {
       const session = connect((this.o.hosts ?? APNS_HOSTS)[device.environment]);
       let status = 0;
@@ -75,6 +77,7 @@ export class ApnsClient {
         "apns-topic": this.o.settings.topic,
         "apns-push-type": "alert",
         "apns-priority": "10",
+        "apns-collapse-id": collapseId,
         "content-type": "application/json",
       });
       req.setTimeout(REQUEST_TIMEOUT_MS, () => end(0, "Timeout"));
