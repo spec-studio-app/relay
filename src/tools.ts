@@ -272,7 +272,7 @@ export const LOCAL_TOOLS: ToolDefinition[] = [
       "A message from a chat shows bench true, its title as name, its kind, and its address as chat. " +
       "Give that address to answer the chat. " +
       "A message from the bench of a repo of an older Spec Studio shows its repo and bench true. " +
-      "A message from the user is the user's answer in the terminal of the spec, which Spec Studio copied. " +
+      "A message from the user is one that the user wrote on the iPhone, or in the terminal of the spec. " +
       "For a spec, the result also gives its latest status change (stage, status, note and time) and its turn. " +
       "When the spec changed after the last message, the result says so in stale: then use read_spec. " +
       "When no message is there, the call waits up to 20 seconds for a new message.",

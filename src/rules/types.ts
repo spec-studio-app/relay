@@ -22,7 +22,7 @@ export interface Attachment {
 export interface InboxMessage {
   id: string;
   seq: number;
-  /** `user`: the user's answer in the spec's terminal, copied by Spec Studio (a local answer). */
+  /** `user`: the user wrote it on the iPhone (`via`), or in the spec's terminal, and Spec Studio copied it (a local answer). */
   from: "coordinator" | "session" | "user";
   text: string;
   replyTo?: string;

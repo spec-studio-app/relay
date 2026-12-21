@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { parseAreas, parseTurn } from "../src/agent.js";
+import { LOCAL_TOOLS } from "../src/tools.js";
 import { specAddress } from "../src/store/address.js";
 import { AGENT_SECRET, callTool, connectAgent, signIn } from "./helpers.js";
 import { connectPhone, pairPhone } from "./phoneClient.js";
@@ -109,6 +110,13 @@ test("R5.S6: Claude AI reads the answer as a message from the user, and cannot m
     await t.close();
     await h.close();
   }
+});
+
+test("R5.S6: read_messages tells Claude AI both sources of a message from the user", () => {
+  const { description } = LOCAL_TOOLS.find((t) => t.name === "read_messages")!;
+  const about = description.split(/(?<=\.) /).filter((x) => /message from the user|the user wrote/.test(x)).join(" ");
+  assert.match(about, /iPhone/);
+  assert.match(about, /terminal/);
 });
 
 test("the areas frame: the relay keeps the areas; a frame that is not valid gets an error", { skip }, async () => {
