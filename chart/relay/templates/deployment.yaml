@@ -133,6 +133,13 @@ spec:
             {{- include "relay.secretEnv" (dict "name" $key "key" $key "secret" $secret "required" true) | nindent 12 }}
             {{- end }}
             {{- end }}
+            {{- with (.Values.apns | default dict).topic }}
+            - name: APNS_TOPIC
+              value: {{ . | quote }}
+            {{- end }}
+            {{- range $key := list "APNS_KEY" "APNS_KEY_ID" "APNS_TEAM_ID" }}
+            {{- include "relay.secretEnv" (dict "name" $key "key" $key "secret" $secret "required" false) | nindent 12 }}
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

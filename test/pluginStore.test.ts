@@ -416,6 +416,30 @@ test("R4.S2: while the plugin is down a tool says the store is not available; af
   }
 });
 
+test("a send whose write is done when the relay stops is a sent message, so nobody sends it again", async () => {
+  for (const kind of ["spec", "bench"] as const) {
+    const logs: Array<Record<string, unknown>> = [];
+    const store = await openFake(["--events"], { log: (e) => logs.push(e) });
+    const spec = specAddress(repo(), "stops");
+    const chat = { repoKey: "chat-dc33" };
+    await store.specs.sync(spec, { lines: [{ line: 1, event: { kind: "status" } }], first: true, state: show("stops"), turn: null });
+    await store.benches.report({ ...chat, scope: { name: "Wiring", kind: "chat", reach: 1 }, open: true, turn: null, canMessage: true, reason: null });
+    // The relay stops just after the write of the message.
+    const { state } = store.client;
+    const put = state.put;
+    let closed: Promise<void> | null = null;
+    state.put = async (params) => {
+      const result = await put.call(state, params);
+      closed ??= store.close();
+      return result;
+    };
+    const sent = kind === "spec" ? await store.specs.send(spec, { text: "Hi" }) : await store.benches.send(chat, { text: "Hi" });
+    assert.equal(sent.seq, 1);
+    assert.ok(logs.some((e) => e.event === `${kind}_events_append_failed`));
+    await closed;
+  }
+});
+
 test("R4.S2: the tools answer the text of StoreUnavailableError", async () => {
   const down = { send: async () => Promise.reject(new StoreUnavailableError()) } as unknown as ConstructorParameters<typeof MessageTools>[0]["specs"];
   const tools = new MessageTools({ specs: down, push: () => {}, attachments: new Attachments({ bucket: null, deployId: "default", maxBytes: 1024 }) });

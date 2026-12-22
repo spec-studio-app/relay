@@ -3,6 +3,7 @@
 // The binary comes from RELAY_PLUGIN_DIR, else from .plugins/ in the repo
 // (scripts/fetch-plugins.sh <os>/<arch> .plugins). With neither, the tests
 // skip with a note; CI sets RELAY_REQUIRE_PLUGIN, so they never skip there.
+import type { PhoneDeps } from "../src/server.js";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -68,7 +69,7 @@ export interface Harness {
   /** Make the relay config (if there is none), with this pairing code. */
   startConfig(pairCode?: string): Promise<void>;
   /** A relay (HTTP server and agent hub) on this harness. */
-  relay(options?: Parameters<typeof startRelay>[0]): Promise<TestRelay>;
+  relay(options?: Parameters<typeof startRelay>[0] & { pushes?: Pick<PhoneDeps, "apns" | "pushClock"> }): Promise<TestRelay>;
   close(): Promise<void>;
 }
 
@@ -117,7 +118,7 @@ export async function harness(
     dataDir,
     logs,
     startConfig,
-    async relay(relayOptions = {}) {
+    async relay({ pushes, ...relayOptions } = {}) {
       await startConfig();
       // Pair the test agent's secret once, as a Mac pairs (unless the test pairs its own).
       if (relayOptions.testAgentPaired !== false && !testAgentPaired) {
@@ -125,12 +126,20 @@ export async function harness(
         if (!(await store.config.pair(pairCodeHash(code), AGENT_SECRET_SHA256, new Date()))) throw new Error("The test agent did not pair.");
         testAgentPaired = true;
       }
-      return startRelay({
-        agentBackend: storeAgentBackend({ specs: store.specs, benches: store.benches, config: store.config, attachments, identity: () => store.identity() }),
+      const relay = await startRelay({
+        agentBackend: storeAgentBackend({ specs: store.specs, benches: store.benches, config: store.config, attachments, identity: () => store.identity(), phones: store.phones }),
         offline: new OfflineTools({ specs: store.specs, benches: store.benches, config: store.config }),
         oauthStore: storeOAuthStore(store.config),
         mcpBodyLimit: mcpBodyLimit(maxBytes),
         codecDataKeys: keys.data,
+        phones: {
+          store: store.phones,
+          specs: store.specs,
+          benches: store.benches,
+          attachments,
+          archivedRepos: async () => (await store.config.archivedRepos())?.repos ?? null,
+          ...pushes,
+        },
         localTools: (hub) =>
           new MessageTools({
             specs: store.specs,
@@ -145,6 +154,8 @@ export async function harness(
         ...relayOptions,
         testAgentPaired: false,
       });
+      relay.relay.startPhones();
+      return relay;
     },
     async close() {
       await store.close();

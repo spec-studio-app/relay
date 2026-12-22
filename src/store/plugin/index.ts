@@ -16,10 +16,12 @@ import { Docs } from "./docs.js";
 import { repairImported } from "./repair.js";
 import { PluginConfigStore } from "./pluginConfigStore.js";
 import { PluginBenchStore } from "./pluginBenchStore.js";
+import { PluginPhoneStore } from "./pluginPhoneStore.js";
 import { PluginSpecStore } from "./pluginSpecStore.js";
 
 export { PluginConfigStore } from "./pluginConfigStore.js";
 export { PluginBenchStore } from "./pluginBenchStore.js";
+export { PluginPhoneStore } from "./pluginPhoneStore.js";
 export { PluginSpecStore } from "./pluginSpecStore.js";
 
 export interface PluginStoreOptions {
@@ -78,6 +80,7 @@ export interface PluginRelayStore extends RelayStore {
   specs: PluginSpecStore;
   benches: PluginBenchStore;
   config: PluginConfigStore;
+  phones: PluginPhoneStore;
   /** The plugin client (tests). */
   client: PluginClient;
   /** The plugin settings that the store uses. */
@@ -224,13 +227,26 @@ export async function openPluginStore(
   });
   const docs = new Docs(client);
   const activities = createActivities({ bucket: o.bucket, log: o.log });
-  const specs = new PluginSpecStore(docs, {
+  // The threads of the iPhone app follow the writes of the specs and the benches.
+  const phones: PluginPhoneStore = new PluginPhoneStore(docs, {
     deployId: config.deployId,
+    log: o.log,
+    specs: () => specs,
+    benches: () => benches,
+  });
+  const specs: PluginSpecStore = new PluginSpecStore(docs, {
+    deployId: config.deployId,
+    changed: (state, messages, was) => phones.specChanged(state, messages, was),
+    closed: (spec, shipped) => phones.specClosed(spec, shipped),
     log: o.log,
     removeAttachments: (input) => activities.removeAttachments(input),
     graceMs: o.graceMs,
   });
-  const benches = new PluginBenchStore(docs, { deployId: config.deployId, log: o.log });
+  const benches: PluginBenchStore = new PluginBenchStore(docs, {
+    deployId: config.deployId,
+    log: o.log,
+    changed: (state, messages) => phones.benchChanged(state, messages),
+  });
   const configStore = new PluginConfigStore(docs, { deployId: config.deployId });
   let closed = false;
   /**
@@ -273,6 +289,7 @@ export async function openPluginStore(
     specs,
     benches,
     config: configStore,
+    phones,
     identity() {
       // The handshake after a restart can change it, so read it at each call.
       const storeId = client.info.storeId;
@@ -325,6 +342,8 @@ export async function openPluginStore(
       stop.abort();
       specs.close();
       benches.close();
+      phones.close();
+      docs.stop();
       // A stdio plugin is this process's own: stop it. A sidecar is shared: only stop to call it.
       if (plugin.transport === "stdio") await client.shutdown().catch(() => client.close());
       else await client.close();

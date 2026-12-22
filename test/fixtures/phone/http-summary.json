@@ -1,0 +1,28 @@
+{
+  "at": "2026-12-20T21:41:00Z",
+  "needsYou": 3,
+  "top": {
+    "thread": "spec:1a2b3c4d5e6f:newsletter",
+    "kind": "spec",
+    "slug": "newsletter",
+    "title": "Newsletter for new customers",
+    "group": "needsYou",
+    "repos": [
+      {
+        "name": "platform",
+        "color": "blue"
+      }
+    ],
+    "stage": "spec",
+    "status": "awaiting-approval",
+    "note": "Review the concept.",
+    "line": "Review the concept.",
+    "since": "2026-12-20T19:41:00Z",
+    "unread": 1,
+    "critter": "newsletter"
+  },
+  "mac": {
+    "online": true,
+    "lastSeenAt": "2026-12-20T21:41:00Z"
+  }
+}

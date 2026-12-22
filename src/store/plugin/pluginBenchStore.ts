@@ -10,10 +10,11 @@
 import { randomUUID } from "node:crypto";
 import type { Logger } from "../../log.js";
 import type { Attributes, NewEvent } from "../../vendor/plugin-sdk/index.js";
-import { benchStateOf, initialBenchState, type Attachment, type BenchAddress, type BenchMessage, type BenchReport, type BenchState } from "../../rules/types.js";
+import { benchStateOf, initialBenchState, type BenchAddress, type BenchMessage, type BenchReport, type BenchState } from "../../rules/types.js";
 import { MAX_WAIT_MS, hasNewer, readCursor, type RuleEnv } from "../../rules/inboxRules.js";
 import {
   applyBenchAck,
+  applyBenchPhoneSend,
   applyBenchSend,
   applyBenchSync,
   applyReport,
@@ -27,7 +28,8 @@ import {
   type BenchSyncResult,
 } from "../../rules/benchRules.js";
 import { BenchNotFoundError, BenchRefusedError } from "../errors.js";
-import type { BenchStore, ListedBench } from "../types.js";
+import { threadMark } from "../../rules/threadRules.js";
+import type { BenchStore, ListedBench, StoreSend } from "../types.js";
 import { KeyQueue, OTHER_DEPLOY_TEXT, guard, waitForChange, type Doc, type Docs } from "./docs.js";
 import { StoreRefusedError } from "../errors.js";
 import { BENCHES, LEGACY_DESKS, benchAttributes, type BenchDoc, type OldDeskDoc } from "./layout.js";
@@ -48,7 +50,13 @@ export class PluginBenchStore implements BenchStore {
 
   constructor(
     private readonly docs: Docs,
-    private readonly o: { deployId: string; log: Logger; now?: () => Date },
+    private readonly o: {
+      deployId: string;
+      log: Logger;
+      now?: () => Date;
+      /** After a write of a bench. `messages`: its inboxes changed. It must not throw. */
+      changed?: (state: BenchState, messages: boolean) => Promise<void>;
+    },
   ) {
     this.env = { newId: () => randomUUID(), now: () => (this.o.now?.() ?? new Date()).toISOString() };
   }
@@ -80,21 +88,33 @@ export class PluginBenchStore implements BenchStore {
     return this.queue.run(bench.repoKey, async () => {
       // A bench with no document in `benches` starts from its old document in `desks`.
       const start = (await this.docs.get<BenchDoc>(BENCHES, bench.repoKey)) ? null : await this.readOld(bench.repoKey);
-      return this.docs.update<BenchDoc, T>(BENCHES, bench.repoKey, (doc) => {
+      let told: { state: BenchState; messages: boolean } | null = null;
+      const result = await this.docs.update<BenchDoc, T>(BENCHES, bench.repoKey, (doc) => {
+        told = null;
         if (doc && doc.value.state.deployId !== this.o.deployId) throw new StoreRefusedError(OTHER_DEPLOY_TEXT);
         const mine = doc;
         if (!mine && !start && !make) throw new BenchNotFoundError();
         const state = mine ? structuredClone(mine.value.state) : start ? structuredClone(start) : initialBenchState(this.o.deployId, make!);
+        const before = threadMark(mine || start ? state : null);
         const out = fn(state);
         if (!out.changed) return { result: out.result };
+        told = { state, messages: before !== threadMark(state) };
         return { write: { value: { version: 1, state }, attributes: benchAttributes(state) }, result: out.result };
       });
+      const change = told as { state: BenchState; messages: boolean } | null;
+      if (change) await this.o.changed?.(change.state, change.messages);
+      return result;
     });
   }
 
   private async append(repoKey: string, events: NewEvent[]): Promise<void> {
-    if (events.length === 0 || !this.docs.client.has("events")) return;
-    await guard(() => this.docs.client.events.append(benchStream(repoKey), events)).catch(() => this.o.log({ event: "bench_events_append_failed" }));
+    // As for a spec: the message is in the document, so a failed append is only logged.
+    try {
+      if (events.length === 0 || !this.docs.client.has("events")) return;
+      await guard(() => this.docs.client.events.append(benchStream(repoKey), events));
+    } catch {
+      this.o.log({ event: "bench_events_append_failed" });
+    }
   }
 
   async report(report: BenchReport): Promise<void> {
@@ -118,15 +138,22 @@ export class PluginBenchStore implements BenchStore {
     return (await this.readDoc(bench.repoKey))?.value.state ?? null;
   }
 
-  async send(bench: { repoKey: string }, input: { text: string; replyTo?: string; attachments?: Attachment[] }): Promise<{ seq: number; message: BenchMessage }> {
-    const id = randomUUID();
+  async send(bench: { repoKey: string }, input: StoreSend): Promise<{ seq: number; message: BenchMessage }> {
+    // The phone makes the ID of its message, so a second send of it adds nothing.
+    const id = input.phone?.id ?? randomUUID();
     this.docs.checkEvents([{ type: "message", data: { ...input, id } as never }]);
+    let added = true;
     const sent = await this.change(bench, (s) => {
+      if (input.phone) {
+        const out = applyBenchPhoneSend(s, { ...input, id, at: this.env.now() });
+        added = out.changed;
+        return out;
+      }
       const refusal = benchRefusal(s);
       if (refusal) throw new BenchRefusedError(refusal);
       return { result: applyBenchSend(s, { ...input, id, at: this.env.now() }), changed: true };
     });
-    await this.append(bench.repoKey, [{ type: "message", data: sent.message as never }]);
+    if (added) await this.append(bench.repoKey, [{ type: "message", data: sent.message as never }]);
     return sent;
   }
 
@@ -155,6 +182,14 @@ export class PluginBenchStore implements BenchStore {
       doc = next;
     }
     return this.change(bench, (s) => collectBenchRead(s, cursor));
+  }
+
+  /** The states of this deploy's benches, also the ones that only the old collection has. */
+  async states(): Promise<BenchState[]> {
+    const states = new Map<string, BenchState>();
+    for (const item of await this.docs.list<OldDeskDoc>(LEGACY_DESKS, { deployId: this.o.deployId })) states.set(item.key, benchStateOf(item.value.state));
+    for (const item of await this.docs.list<BenchDoc>(BENCHES, { deployId: this.o.deployId })) states.set(item.key, item.value.state);
+    return [...states.values()].filter((s) => s.deployId === this.o.deployId);
   }
 
   async list(filter: BenchListFilter = {}): Promise<ListedBench[]> {

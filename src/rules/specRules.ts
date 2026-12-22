@@ -8,6 +8,7 @@
 // `newId()` calls: a change in that order changes the replay of a history.
 import {
   CLOSING_TEXT,
+  COORDINATOR_KEEP,
   DROPPED_TEXT,
   EVENT_LIMIT,
   RECREATED_TEXT,
@@ -17,6 +18,7 @@ import {
   referencesOf,
   isStale,
   lastMessageAt,
+  noteTurn,
   mirrorFields,
   statusChange,
   unreadForCoordinator,
@@ -30,10 +32,14 @@ import {
   ackMac,
   addForCoordinator as addToCoordinatorInbox,
   addForMac,
+  addFromPhone,
   addSessionMessage,
   bounceMacMessages as bounceInbox,
+  bounceOf,
   collectMessages,
   hasCoordinatorMessage,
+  sentFromPhone,
+  SendRefused,
   type AckInput,
   type Origin,
   type RuleEnv,
@@ -163,6 +169,74 @@ export function bounceMacMessages(s: SpecWorkflowState, reason: string, at: stri
 
 /** Apply a sync batch: skip the lines the spec has, keep the first-sync rules. */
 export function applySync(s: SpecWorkflowState, sync: SyncInput, env: RuleEnv): { result: SyncResult; changed: boolean } {
+  const before = turnOf(s);
+  const out = applyLines(s, sync, env);
+  if (out.changed) noteTurn(s, before, turnOf(s), sync.at);
+  return out;
+}
+
+/** The turn of the spec, with the question of the app's turn. */
+function turnOf(s: SpecWorkflowState): Turn | null {
+  return s.turn ?? effectiveTurn(null, s.state);
+}
+
+/**
+ * True when the folder of a dropped spec came back: it is the same spec. With
+ * no createdAt on one side there is no proof of another spec, so the thread
+ * and its messages stay.
+ */
+function isBack(s: SpecWorkflowState, sync: SyncInput): boolean {
+  const was = s.state?.createdAt;
+  const now = sync.state?.createdAt;
+  return s.dropped === true && (typeof was !== "string" || typeof now !== "string" || was === now);
+}
+
+/** The same spec is on the Mac again: what waited at the drop waits again, and its bounce notes go. */
+function takeBack(s: SpecWorkflowState): void {
+  const held = s.held ?? [];
+  const ids = new Set(held.map((m) => m.id));
+  s.coordinator.messages = s.coordinator.messages.filter((m) => {
+    const bounce = bounceOf(m);
+    return !(bounce && ids.has(bounce.id) && bounce.reason === DROPPED_TEXT);
+  });
+  s.mac.messages = held;
+  s.seenLine = Math.max(s.seenLine ?? 0, s.line);
+  delete s.held;
+}
+
+/**
+ * True for a message line from before a drop that comes a second time, when
+ * its ID is not in the inbox: it has no ID, or the full inbox dropped it.
+ */
+function isOldLine(s: SpecWorkflowState, line: number, event: Record<string, unknown>): boolean {
+  if (line > (s.seenLine ?? 0)) return false;
+  const { messages } = s.coordinator;
+  if (!event.id) return messages.some((m) => m.text === event.text && m.createdAt === event.t);
+  return messages.length >= COORDINATOR_KEEP && Date.parse(String(event.t)) <= Date.parse(messages[0].createdAt);
+}
+
+/** The spec is another one from here on: its thread on the iPhone starts again with the next message. */
+function startThreadAgain(s: SpecWorkflowState): void {
+  delete s.held;
+  delete s.seenLine;
+  s.epoch = (s.epoch ?? 0) + 1;
+  s.threadFrom = s.coordinator.nextSeq;
+}
+
+/**
+ * The Mac made the spec again, and the relay did not see that the old one
+ * ended: the new state has another createdAt. The messages that wait were for
+ * the old spec.
+ */
+function noteMadeAgain(s: SpecWorkflowState, state: Record<string, unknown> | null | undefined, at: string, env: RuleEnv): void {
+  const was = s.state?.createdAt;
+  const now = state?.createdAt;
+  if (typeof was !== "string" || typeof now !== "string" || was === now) return;
+  if (!env.oldHistory) bounceMacMessages(s, RECREATED_TEXT, at, env);
+  startThreadAgain(s);
+}
+
+function applyLines(s: SpecWorkflowState, sync: SyncInput, env: RuleEnv): { result: SyncResult; changed: boolean } {
   const lines = syncLines(sync);
   // A single-line input of wire version 2, from a history written before
   // version 3: it keeps the old rules, so its replay stays the same.
@@ -170,9 +244,14 @@ export function applySync(s: SpecWorkflowState, sync: SyncInput, env: RuleEnv): 
   if (lines.length > 0 && startsSpec(sync) && s.finished && s.line >= 1 && (legacy || isOtherSpec(s, sync))) {
     // The first sync on a finished run (merged or dropped, in its grace
     // period): the spec was made again on the Mac with the same slug (a new
-    // spec, or the folder came back). Start it as a new spec. The store sees
-    // that the run is no longer finished, so the grace period ends.
-    bounceMacMessages(s, RECREATED_TEXT, sync.at, env);
+    // spec, or the folder came back). Start its lines again. A folder that came
+    // back keeps its messages; a new spec starts with none. The store sees that
+    // the run is no longer finished, so the grace period ends.
+    if (!legacy && !env.oldHistory && isBack(s, sync)) takeBack(s);
+    else {
+      bounceMacMessages(s, RECREATED_TEXT, sync.at, env);
+      startThreadAgain(s);
+    }
     s.finished = false;
     s.dropped = false;
     // A frame with no state keeps the run's last one (the folder of a
@@ -187,6 +266,8 @@ export function applySync(s: SpecWorkflowState, sync: SyncInput, env: RuleEnv): 
     s.lastStatusAt = null;
     s.lastStatusLine = null;
     s.lastMessageLine = null;
+  } else {
+    noteMadeAgain(s, sync.state, sync.at, env);
   }
   const fresh = lines.filter((l) => l.line > s.line);
   if (fresh.length === 0) {
@@ -215,7 +296,7 @@ export function applySync(s: SpecWorkflowState, sync: SyncInput, env: RuleEnv): 
     if (event.kind === "message") s.lastMessageLine = line;
     // A message that the inbox already has (a restored spec sends its old lines
     // again after the reset of a first sync) is not added a second time.
-    if (event.kind === "message" && !hasCoordinatorMessage(s, event.id)) {
+    if (event.kind === "message" && !hasCoordinatorMessage(s, event.id) && !isOldLine(s, line, event)) {
       addSessionMessage<Message>(s, event, sync.at, env, {
         spec: specRef(s),
         stage: typeof event.stage === "string" ? event.stage : mirrorFields(s.state).stage,
@@ -231,6 +312,23 @@ export function applySync(s: SpecWorkflowState, sync: SyncInput, env: RuleEnv): 
 /** Refuse a message to a spec that no longer exists on the Mac. */
 export function checkSend(s: SpecWorkflowState): void {
   if (s.dropped) throw new Error(DROPPED_TEXT);
+}
+
+/** The refusal of a phone message to a spec that shipped. */
+export const FINISHED_TEXT = "The spec is finished.";
+
+/**
+ * Add a message from the iPhone. An ID that the spec has changes nothing: the
+ * phone sends a message again when it did not get the answer.
+ */
+export function applyPhoneSend(s: SpecWorkflowState, send: SendInput): { result: { seq: number; message: Message }; changed: boolean } {
+  const known = sentFromPhone<Message>(s, send.id);
+  if (known) return { result: known, changed: false };
+  if (s.dropped) throw new SendRefused(DROPPED_TEXT);
+  if (s.finished) throw new SendRefused(FINISHED_TEXT);
+  const sent = addFromPhone<Message>(s, send, { spec: specRef(s), stage: "" }, specOrigin(s));
+  s.lastSentAt = send.at;
+  return { result: sent, changed: true };
 }
 
 /** Add a message from Claude AI to the Mac inbox. Always a change. */
@@ -256,10 +354,15 @@ export function applyState(
   s: SpecWorkflowState,
   input: StateInput,
   stateOnFinished: () => boolean,
+  /** Missing for an old workflow, whose history has no such change. */
+  env?: RuleEnv,
 ): { result: { applied: boolean }; changed: boolean } {
   if (s.dropped || (s.finished && !stateOnFinished())) return { result: { applied: false }, changed: false };
+  const before = turnOf(s);
+  if (env) noteMadeAgain(s, input.state, input.at, env);
   s.state = input.state;
   s.turn = input.turn;
+  noteTurn(s, before, turnOf(s), input.at);
   // The age that offline reads show is the age of this state.
   s.syncedAt = input.at;
   return { result: { applied: true }, changed: true };
@@ -270,6 +373,8 @@ export function applyGone(s: SpecWorkflowState, gone: { at: string }, env: RuleE
   if (s.dropped) return { result: { dropped: false }, changed: false };
   s.dropped = true;
   s.finished = true;
+  // The folder can come back, for example after a git checkout.
+  if (!env.oldHistory) s.held = s.mac.messages;
   // The Mac can no longer take the messages that wait for it: tell Claude AI.
   bounceMacMessages(s, DROPPED_TEXT, gone.at, env);
   return { result: { dropped: true }, changed: true };
@@ -292,9 +397,15 @@ export function collectRead(s: SpecWorkflowState, after: number): { result: Read
   };
 }
 
-/** A finished spec with empty inboxes: it ends after its grace period. */
+/**
+ * A finished spec with empty inboxes: it ends after its grace period. What the
+ * user wrote on the iPhone, and the Mac's refusal of it, do not keep the spec:
+ * the user knows them, and Claude AI possibly never reads them.
+ */
 export function isDone(s: SpecWorkflowState): boolean {
-  return s.finished && s.mac.messages.length === 0 && unreadForCoordinator(s) === 0;
+  if (!s.finished || s.mac.messages.length > 0) return false;
+  const fromPhone = new Set(s.coordinator.messages.filter((m) => m.via).map((m) => m.id));
+  return !s.coordinator.messages.some((m) => m.seq > s.coordinator.readUpTo && !m.via && !fromPhone.has(bounceOf(m)?.id ?? ""));
 }
 
 /** The summary of a spec that lists show (the workflow's memo). */

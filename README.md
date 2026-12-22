@@ -204,7 +204,7 @@ helm install relay oci://ghcr.io/spec-studio-app/charts/relay --version <version
   --set existingSecret=relay-secrets
 ```
 
-The Secret `existingSecret` has the key `OWNER_PASSWORD_HASH`, and as needed `PAYLOAD_KEYS` (plugin-temporal), `TEMPORAL_API_KEY`, `TEMPORAL_TLS_CERT`, `TEMPORAL_TLS_KEY`, `BUCKET_ACCESS_KEY`, `BUCKET_SECRET_KEY` and `PLUGIN_TOKEN` (a plugin sidecar, or a plugin service with a token). Or leave `existingSecret` empty and set `secrets.*` in your values: the chart then makes the Secret. Set `ingress.enabled=true` and `ingress.host` for an Ingress. See `chart/relay/values.yaml` for all values. When `store` is empty, the chart uses the relay's rule: `temporal` when `temporal.address` is set, else `json`.
+The Secret `existingSecret` has the key `OWNER_PASSWORD_HASH`, and as needed `PAYLOAD_KEYS` (plugin-temporal), `TEMPORAL_API_KEY`, `TEMPORAL_TLS_CERT`, `TEMPORAL_TLS_KEY`, `BUCKET_ACCESS_KEY`, `BUCKET_SECRET_KEY`, `APNS_KEY`, `APNS_KEY_ID`, `APNS_TEAM_ID` and `PLUGIN_TOKEN` (a plugin sidecar, or a plugin service with a token). Or leave `existingSecret` empty and set `secrets.*` in your values: the chart then makes the Secret. Set `ingress.enabled=true` and `ingress.host` for an Ingress. See `chart/relay/values.yaml` for all values. When `store` is empty, the chart uses the relay's rule: `temporal` when `temporal.address` is set, else `json`.
 
 ### Docker
 
@@ -256,7 +256,7 @@ The tools:
 | `make_spec`, `start_spec` | The Mac answers. `make_spec` takes an optional `collections` (a list of collection names): the new spec goes into each. An older Spec Studio that knows only projects ignores `collections`. `make_spec` also takes an optional `references` (a list of `{link, title?, description?, status?}`): the outside sources of the new spec. An older Spec Studio ignores `references`. | Fails at once. |
 | `set_reference` | The Mac answers. With no `reference`, it adds one with `link` and the optional `title`, `description` and `status`. With `reference` (a title or a link), it changes the given fields; with `remove: true`, it removes it. A merged spec keeps its references, and they can still change. With an older Spec Studio, the result says: "Update Spec Studio on the Mac to set references." | Fails at once. |
 | `send_message` | The relay keeps the message and sends it to the Mac. With `chat` (an address or a title from `list_chats`) in place of the repo, the message goes to that chat. `bench` is the old name of `chat`. With a repo and no slug, the message goes to the bench of the repo (an older Spec Studio). When the spec is paused, the message stays in the inbox of the spec until the user resumes it. The answer then has `"paused": true` and a second line: `The spec is paused: <reason>`, or `The spec is paused.` when there is no reason. When the repo of the spec is in the last `archivedRepos` list of the Mac, the message still goes into the inbox, and the answer has `"archived": true` and the line `The repo is archived.` (after the paused line). | The relay keeps the message until the Mac connects. |
-| `read_messages` | The messages that the sessions and the chats sent with `studio message`, and the user's answers in a spec's terminal that Spec Studio copied (`from: user`). Each spec also gets its latest status change (stage, status, note, time), its turn, and `stale` when the spec changed after the last message. With `chat`, the messages of that chat. A chat message shows the chat's address in `chat`. | The same. |
+| `read_messages` | The messages that the sessions and the chats sent with `studio message`, and the user's own messages (`from: user`): the messages from the iPhone, and the answers in a spec's terminal that Spec Studio copied. Each spec also gets its latest status change (stage, status, note, time), its turn, and `stale` when the spec changed after the last message. With `chat`, the messages of that chat. A chat message shows the chat's address in `chat`. | The same. |
 | `upload_attachment` | Stores a file for `send_message`, for a spec or a chat. With `chat`, for that chat. | The same. |
 | `list_chats` | The chats that the Mac reported: each with its `title`, its address (`chat`, a `chat-<id>` key), the repos that it `touched`, its `reach` (the number of repos), `open`, its `turn` and `canMessage`. An older Spec Studio reports none, and the answer says so. | The same, from the last state that the Mac sent (`stateAt`). |
 | `list_benches` | An older name of `list_chats`, for an older Spec Studio. The view, area and Workspace benches that the Mac reported (no chat): each with its name (`bench`), its `kind`, its `reach` (the number of repos), `open`, its `turn` and `canMessage`. An older Spec Studio reports none, and the answer says so. The bench of a repo is in `list_repos`. | The same, from the last state that the Mac sent (`stateAt`). |
@@ -302,11 +302,31 @@ A chat is a Claude session in Spec Studio with no spec. Chats replace the benche
 
 A view bench, an area bench and the Workspace bench are benches with no repo. The Mac reports them in its `benches` frame (see the wire contract below), and `list_benches` lists them with their names and kinds.
 
-- `send_message`, `read_messages` and `upload_attachment` take `bench: "<name>"` in place of `repo`, with no slug. The name has no case. `"<kind> <name>"`, for example `"view vendgogh"`, also works.
-- When the name fits two benches (an area and a view "vendgogh"), the tool refuses and names each one as `"<kind> <name>"`. When no bench has the name, the tool refuses and tells Claude AI to call `list_benches`.
+- `send_message`, `read_messages` and `upload_attachment` take `bench: "<name>"` in place of `repo`, with no slug. The name has no case. `"<kind> <name>"`, for example `"view workshop"`, also works.
+- When the name fits two benches (an area and a view "workshop"), the tool refuses and names each one as `"<kind> <name>"`. When no bench has the name, the tool refuses and tells Claude AI to call `list_benches`.
 - These benches have no switch: Claude AI can message each one. The Mac still sends `canMessage` and `reason`, and the relay refuses a message when `canMessage` is false, as for the bench of a repo.
 - The answers show `"bench":{"name":"Plaza","kind":"view"}` in place of the repo. A reply from such a bench shows `"bench": true`, its `name` and its `kind`, and the unread list of `read_messages` shows `{"name","kind","cursor"}` for it.
 - An older Spec Studio reports no view, area or Workspace bench, so `list_benches` lists none, and a bench name finds none.
+
+## The iPhone app
+
+Spec Studio for iPhone connects to the relay at `/phone`. It shows the specs and the chats of the Mac, and it sends the user's messages to them. [docs/phone-wire.md](docs/phone-wire.md) defines the wire.
+
+- **Pair a phone.** The Mac app shows a pairing code, which works one time and for 10 minutes. The Mac app also lists the paired phones and removes one.
+- **The secret of a phone** opens only the routes of the iPhone app. It opens no agent route and no MCP tool.
+- **What the phone reads** changes nothing for Claude AI: `read_messages` still returns each message. Claude AI sees a message from the iPhone as a message from the user.
+- **The files** come from the bucket through signed URLs. A phone gets only the files of its specs and chats.
+
+### Notifications
+
+The relay sends a notification when a spec or a chat needs the user for one minute, and when a session sends a message. The payload has an ID, a kind and a general text, for example "A spec needs you.". It has no title and no message: the app gets them from the relay.
+
+1. In the Apple developer account, open "Keys", and make a key with "Apple Push Notifications service (APNs)". Select the environment "Sandbox & Production".
+2. Download the `.p8` file. Apple gives it only one time.
+3. Set `APNS_KEY` to the text of the file, `APNS_KEY_ID` to the ID of the key, and `APNS_TEAM_ID` to the ID of the team. Then start the relay again.
+4. In the settings of the iPhone app, tap "Send a test notification".
+
+The app tells the relay which APNs environment it uses: a run from Xcode uses the development environment, and TestFlight uses the production environment. One relay works with both. With no key, the relay sends no notifications, and the app says so.
 
 ## The Temporal Web UI (plugin-temporal)
 
@@ -341,6 +361,8 @@ The codec endpoints load only the data key. The payloads of the relay-config wor
 | `TASK_QUEUE` | no | The task queue of plugin-temporal's workflows. Default `relay-<DEPLOY_ID>`. The relay config uses `<TASK_QUEUE>-config`. |
 | `BUCKET_ENDPOINT`, `BUCKET_NAME`, `BUCKET_ACCESS_KEY`, `BUCKET_SECRET_KEY` | no | The attachment bucket. Set all four, or none. |
 | `BUCKET_REGION` | no | The bucket region. Default `auto` (R2). |
+| `APNS_KEY`, `APNS_KEY_ID`, `APNS_TEAM_ID` | no | The key for the notifications of the iPhone app: the text of the `.p8` file (`\n` is permitted for a line break), its key ID, and the ID of the Apple developer team. Set all three, or none. |
+| `APNS_TOPIC` | no | The bundle ID of the iPhone app. Default `io.loomis.specstudio`. |
 | `ATTACHMENT_MAX_BYTES` | no | The largest attachment. Default 10485760 (10 MB). |
 | `UI_ORIGIN` | no | The origin of the Temporal Web UI for the codec endpoints (plugin-temporal). |
 | `EXTRA_REDIRECT_URIS` | no | Comma-separated OAuth redirect URIs, besides the claude.ai and claude.com callbacks and loopback addresses. |
@@ -361,15 +383,21 @@ PAYLOAD_KEYS=data:data-2:<new>,data:data-1:<old>,config:config-1:<key>
 
 Each plugin keeps the same data. The relay applies the same rules on each plugin (the conformance tests run each rule on plugin-json and on a test plugin):
 
-- For each spec: the last state of the spec, the turn, the last 20 activity events, the messages that wait for the Mac and the messages for Claude AI. `repoKey` is the first 12 hex characters of the SHA-256 of the home repo path. When the spec is merged or dropped and no message waits, it stays for one more hour after its last update (so the attachment links in a read stay valid and late updates still apply). Then the relay removes the spec's attachments and its data; while it does that, it refuses new updates with a clear error. A sync frame that comes after that gets `synced` and starts nothing, except a first sync (`"first":true`, or a frame that starts at line 1): that is a new spec with the same slug, so it starts again. A first sync that comes while a finished spec is still kept starts it again as a new spec (the messages that waited for the Mac go back to Claude AI as errors) when the spec was dropped or the frame's state has another `createdAt`; the same merged spec sent again does not reset. While the relay removes the data, a first sync gets `synced` with an error, so the agent sends it again. A merged spec in its grace period still takes new states; a dropped one does not.
+- For each spec: the last state of the spec, the turn, the last 20 activity events, the messages that wait for the Mac and the messages for Claude AI. `repoKey` is the first 12 hex characters of the SHA-256 of the home repo path. When the spec is merged or dropped and no message waits (a message from the iPhone that only Claude AI did not read does not count), it stays for one more hour after its last update (so the attachment links in a read stay valid and late updates still apply). Then the relay removes the spec's attachments and its data; while it does that, it refuses new updates with a clear error. A sync frame that comes after that gets `synced` and starts nothing, except a first sync (`"first":true`, or a frame that starts at line 1): that is a new spec with the same slug, so it starts again. A first sync that comes while a finished spec is still kept starts it again as a new spec (the messages that waited for the Mac go back to Claude AI as errors) when the spec was dropped or the frame's state has another `createdAt`; the same merged spec sent again does not reset. For a spec that is not finished, a state with another `createdAt` also sends the waiting messages back, and the thread of the iPhone app starts again. While the relay removes the data, a first sync gets `synced` with an error, so the agent sends it again. A merged spec in its grace period still takes new states; a dropped one does not.
 - For each bench: the last state that the Mac sent (open or closed, the turn, whether Claude AI can message it, the reason when it cannot, and the relay's time of that state), the messages that wait for the Mac and the messages for Claude AI. A bench has no spec state and no activity events. Its record stays as long as the relay.
 - For the deploy: the hashes of the agent secrets, of the pairing code and of the OAuth tokens, the OAuth clients, and the repos from the last connection of the Mac.
 
 A restart loses no message and no sign-in.
 
+For the iPhone app, the relay also keeps:
+
+- each paired phone: its name, the hash of its secret, its device token, its settings, its muted threads, what it read, and its newest 50 notifications;
+- a thread for each open spec and each chat: the newest 200 messages, and at most 1 MB. The thread of a dropped or merged spec goes with the data of the spec. When the folder of a dropped spec comes back before that, the thread is there again;
+- the areas of the Mac (for the colors), the time of the Mac's last contact, and which notifications went out.
+
 ### The documents in the plugin
 
-The relay writes the documents and streams that the protocol names (section 14 of `PROTOCOL.md`): `specs/<repoKey>:<slug>`, `closed-specs/<repoKey>:<slug>`, `benches/<repoKey>`, `relay/config`, and the streams `spec:<repoKey>:<slug>` and `bench:<repoKey>` when the plugin gives events. The relay also reads the old collection `desks/<repoKey>` (the old name of `benches`) and never writes it. A bench that has only an old document starts from it, and its next change writes the new document in `benches`; the old document stays. When the Mac uses the same store, the stream of a spec also holds the Mac's `activity` events. The relay removes a spec's stream with the spec only when the stream holds only its own events (`sync` and `message`); otherwise the stream stays, as the Mac's history. Each change is a read, the rule, and a write with the read version; when another process wrote first, the relay reads again (at most 5 times). The grace period of a finished spec is a timer in the relay, and the time of the last call is in the spec's document, so a restart keeps it. `relay pair-code` works next to a running relay on a sidecar. A plugin that `RELAY_PLUGIN` starts can lock its storage: then stop the relay, run `relay pair-code` with the same settings, and start the relay again.
+The relay writes the documents and streams that the protocol names (section 14 of `PROTOCOL.md`): `specs/<repoKey>:<slug>`, `closed-specs/<repoKey>:<slug>`, `benches/<repoKey>`, `relay/config`, the documents of the iPhone app (`phones/<id>`, `threads/<thread>` and `phone-relay/<name>`), and the streams `spec:<repoKey>:<slug>` and `bench:<repoKey>` when the plugin gives events. The relay also reads the old collection `desks/<repoKey>` (the old name of `benches`) and never writes it. A bench that has only an old document starts from it, and its next change writes the new document in `benches`; the old document stays. When the Mac uses the same store, the stream of a spec also holds the Mac's `activity` events. The relay removes a spec's stream with the spec only when the stream holds only its own events (`sync` and `message`); otherwise the stream stays, as the Mac's history. Each change is a read, the rule, and a write with the read version; when another process wrote first, the relay reads again (at most 5 times). The grace period of a finished spec is a timer in the relay, and the time of the last call is in the spec's document, so a restart keeps it. `relay pair-code` works next to a running relay on a sidecar. A plugin that `RELAY_PLUGIN` starts can lock its storage: then stop the relay, run `relay pair-code` with the same settings, and start the relay again.
 
 ### With plugin-temporal
 

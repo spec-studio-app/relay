@@ -15,14 +15,14 @@ test("the dev compose profile publishes the Temporal Web UI on loopback only", (
   assert.deepEqual(ports, ["127.0.0.1:8233:8233"]);
 });
 
-test("relay-plugins-only: the package and the Helm chart say relay version 0.10.0", () => {
+test("relay-plugins-only: the package and the Helm chart say relay version 0.11.0", () => {
   const pkg = JSON.parse(readFileSync(`${root}package.json`, "utf8")) as { version: string };
   const lock = JSON.parse(readFileSync(`${root}package-lock.json`, "utf8")) as { version: string };
   const chart = readFileSync(`${root}chart/relay/Chart.yaml`, "utf8");
-  assert.equal(pkg.version, "0.10.0");
-  assert.equal(lock.version, "0.10.0");
-  assert.match(chart, /^version: 0\.10\.0$/m);
-  assert.match(chart, /^appVersion: "0\.10\.0"$/m);
+  assert.equal(pkg.version, "0.11.0");
+  assert.equal(lock.version, "0.11.0");
+  assert.match(chart, /^version: 0\.11\.0$/m);
+  assert.match(chart, /^appVersion: "0\.11\.0"$/m);
 });
 
 test("pluggable-relay-store R5.S3: Compose runs the JSON store with a volume, and Temporal only in the dev profile", () => {
@@ -83,6 +83,17 @@ test("pluggable-relay-store R5.S1: the chart's defaults run the JSON store on a 
   assert.doesNotMatch(out, /TEMPORAL_ADDRESS|PAYLOAD_KEYS/);
   const values = readFileSync(`${root}chart/relay/values.yaml`, "utf8");
   assert.match(values, /the state is in the files of one pod/i);
+});
+
+test("the chart gives the APNs settings from the Secret, and the pod starts without them", (t) => {
+  const none = helm([]);
+  if (!none) return t.skip("helm is not installed");
+  assert.match(none, /- name: APNS_KEY\n\s+valueFrom:\n\s+secretKeyRef:\n\s+name: t-relay\n\s+key: APNS_KEY\n\s+optional: true/);
+  assert.doesNotMatch(none, /APNS_TOPIC|APNS_KEY: /);
+  const out = helm(["--set", "secrets.apnsKey=k", "--set", "secrets.apnsKeyId=i", "--set", "secrets.apnsTeamId=team", "--set", "apns.topic=com.example.app"])!;
+  assert.match(out, /APNS_KEY: "k"/);
+  assert.match(out, /APNS_TEAM_ID: "team"/);
+  assert.match(out, /- name: APNS_TOPIC\n\s+value: "com.example.app"/);
 });
 
 test("relay-plugins-only R7: the chart with store temporal sets the plugin-temporal settings, and a data volume only with no bucket", (t) => {

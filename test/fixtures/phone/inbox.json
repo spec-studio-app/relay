@@ -1,0 +1,50 @@
+{
+  "type": "inbox",
+  "at": "2026-12-20T21:41:00Z",
+  "mac": {
+    "online": true,
+    "lastSeenAt": "2026-12-20T21:41:00Z"
+  },
+  "rows": [
+    {
+      "thread": "spec:1a2b3c4d5e6f:newsletter",
+      "kind": "spec",
+      "slug": "newsletter",
+      "title": "Newsletter for new customers",
+      "group": "needsYou",
+      "repos": [
+        {
+          "name": "platform",
+          "color": "blue"
+        }
+      ],
+      "stage": "spec",
+      "status": "awaiting-approval",
+      "note": "Review the concept.",
+      "line": "Review the concept.",
+      "since": "2026-12-20T19:41:00Z",
+      "unread": 1,
+      "critter": "newsletter"
+    },
+    {
+      "thread": "chat:chat-dc33",
+      "kind": "chat",
+      "slug": null,
+      "title": "Sensor board wiring",
+      "group": "working",
+      "repos": [
+        {
+          "name": "firmware",
+          "color": null
+        }
+      ],
+      "stage": null,
+      "status": null,
+      "note": null,
+      "line": "Claude is working",
+      "since": "2026-12-20T21:38:00Z",
+      "unread": 0,
+      "critter": "chat-dc33"
+    }
+  ]
+}

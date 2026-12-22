@@ -92,6 +92,12 @@ bucket:
   name: ""
   region: auto
 
+# The notifications of the iPhone app: set secrets.apnsKey, secrets.apnsKeyId and
+# secrets.apnsTeamId, or none of them.
+apns:
+  # The bundle ID of the app. Empty: io.loomis.specstudio.
+  topic: ""
+
 # The largest attachment, in bytes. Default 10 MB.
 attachmentMaxBytes: ""
 
@@ -116,6 +122,11 @@ secrets:
   temporalTlsKey: ""
   bucketAccessKey: ""
   bucketSecretKey: ""
+  # The APNs key of the iPhone app's notifications: the text of the .p8 file,
+  # its key ID, and the ID of the Apple developer team.
+  apnsKey: ""
+  apnsKeyId: ""
+  apnsTeamId: ""
   # The token between the relay and a plugin over HTTP. Required with
   # plugin.sidecar.enabled, optional with plugin.url: a long random string,
   # for example from openssl rand -hex 32.

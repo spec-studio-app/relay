@@ -24,12 +24,22 @@ import {
   referencesDropped,
 } from "./tools.js";
 import { consoleLogger, type Logger } from "./log.js";
+import { PairLimit } from "./pairLimit.js";
+import { Board } from "./phone/board.js";
+import type { ApnsClient } from "./phone/apns.js";
+import { PhoneHub, type PhoneHubOptions } from "./phone/hub.js";
+import { NO_PUSHES, Pushes, type Clock } from "./phone/push.js";
+import { phoneRouter } from "./phone/routes.js";
+import type { Attachments } from "./attachments.js";
+import type { PhoneStore } from "./store/types.js";
 import type { AgentBackend } from "./backend.js";
 import { OFFLINE_READ_TOOLS, type OfflineReader, type ToolText } from "./offline.js";
 
 export interface LocalTools {
   answer(tool: string, args: Record<string, unknown>): Promise<ToolText>;
 }
+
+export { PairLimit } from "./pairLimit.js";
 
 import { DEFAULT_CALL_TIMEOUT_MS } from "./config.js";
 import { STORE_UNAVAILABLE_TEXT, StoreUnavailableError } from "./store/errors.js";
@@ -42,7 +52,7 @@ export const DEFAULT_PING_INTERVAL_MS = 20_000;
 export const DEFAULT_PROBE_TIMEOUT_MS = 3_000;
 
 export interface RelayConfig {
-  /** The public origin, e.g. https://studio-mcp.loomis.io. It is the OAuth issuer. */
+  /** The public origin, e.g. https://relay.example.com. It is the OAuth issuer. */
   publicUrl: string;
   loginPasswordBcrypt: string;
   callTimeoutMs?: number;
@@ -77,11 +87,30 @@ export interface RelayConfig {
   oauthStore?: OAuthStore;
   /** The tools that the relay answers itself (send_message, read_messages, ...). */
   localTools?: (hub: AgentHub) => LocalTools;
+  /** The iPhones (docs/phone-wire.md). Without it the relay has no phone hub. */
+  phones?: PhoneDeps;
+}
+
+export interface PhoneDeps {
+  store: PhoneStore;
+  specs: PhoneHubOptions["specs"];
+  benches: PhoneHubOptions["benches"];
+  attachments: Attachments;
+  /** The archived repo paths that the Mac sent last, or null when it sent no list. */
+  archivedRepos: () => Promise<string[] | null>;
+  /** Apple's push service, or null when the relay has no APNs key. */
+  apns?: Pick<ApnsClient, "send"> | null;
+  /** The clock of the notifications (the tests give their own). */
+  pushClock?: Clock;
 }
 
 export interface Relay {
   app: Express;
   hub: AgentHub;
+  /** The hub of the iPhones, when the relay has one. */
+  phoneHub: PhoneHub | null;
+  /** The store is open: read what the iPhones need. Before it, each phone call reads it itself. */
+  startPhones(): void;
   /** Attach the agent WebSocket upgrade handler to an HTTP server. */
   attach(server: Server): void;
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void;
@@ -218,6 +247,41 @@ export function createRelay(config: RelayConfig): Relay {
     res.status(204).end();
   });
 
+  let phoneHub: PhoneHub | null = null;
+  let board: Board | null = null;
+  let pushes: Pushes | null = null;
+  if (config.phones && config.agentBackend) {
+    const backend = config.agentBackend;
+    const phones = config.phones;
+    const theBoard = (board = new Board({ store: phones.store, archivedRepos: phones.archivedRepos, log }));
+    if (phones.apns) pushes = new Pushes({ store: phones.store, board: theBoard, apns: phones.apns, log, clock: phones.pushClock });
+    const theHub = (phoneHub = new PhoneHub({
+      store: phones.store,
+      board: theBoard,
+      specs: phones.specs,
+      benches: phones.benches,
+      attachments: phones.attachments,
+      agent: hub,
+      pushes: pushes ?? NO_PUSHES,
+      now,
+      log,
+      pingIntervalMs: config.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS,
+      authTimeoutMs: config.agentAuthTimeoutMs,
+    }));
+    app.use(
+      phoneRouter({
+        store: phones.store,
+        verifyAgent: (hash) => backend.verifyAgent(hash),
+        relayUrl: publicUrl.href.replace(/\/$/, ""),
+        now,
+        log,
+        connected: (id) => theHub.connected(id),
+        summary: (id) => theHub.summary(id),
+        paired: (id) => theBoard.startCursors(id),
+      }),
+    );
+  }
+
   app.use(
     mcpAuthRouter({
       provider,
@@ -325,7 +389,7 @@ export function createRelay(config: RelayConfig): Relay {
   app.delete("/mcp", bearer, storeDown, methodNotAllowed);
 
   const handleUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-    if (!hub.handleUpgrade(req, socket, head)) {
+    if (!hub.handleUpgrade(req, socket, head) && !phoneHub?.handleUpgrade(req, socket, head)) {
       socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
       socket.destroy();
     }
@@ -334,12 +398,17 @@ export function createRelay(config: RelayConfig): Relay {
   return {
     app,
     hub,
+    phoneHub,
+    startPhones: () => board?.start(),
     handleUpgrade,
     attach(server: Server) {
       server.on("upgrade", handleUpgrade);
     },
     close() {
       hub.close();
+      phoneHub?.close();
+      pushes?.close();
+      board?.close();
     },
   };
 }
@@ -412,52 +481,4 @@ function buildMcpServer(hub: AgentHub, log: Logger, offline?: OfflineReader, loc
     }
   }
   return server;
-}
-
-/**
- * The limit on wrong pairing codes: per source IP, and a ceiling for all
- * sources. A limited request must prove its code with a query before the relay
- * runs the pair update.
- */
-export class PairLimit {
-  private readonly failures = new Map<string, number[]>();
-  private all: number[] = [];
-
-  constructor(
-    private readonly o: { perSource: number; total: number; windowMs: number; maxSources: number } = {
-      perSource: 10,
-      total: 100,
-      windowMs: 15 * 60 * 1000,
-      maxSources: 10_000,
-    },
-    private readonly nowMs: () => number = Date.now,
-  ) {}
-
-  private prune(): void {
-    const start = this.nowMs() - this.o.windowMs;
-    this.all = this.all.filter((t) => t > start);
-    for (const [source, times] of this.failures) {
-      const recent = times.filter((t) => t > start);
-      if (recent.length === 0) this.failures.delete(source);
-      else this.failures.set(source, recent);
-    }
-  }
-
-  limited(source: string): boolean {
-    this.prune();
-    return (this.failures.get(source)?.length ?? 0) >= this.o.perSource || this.all.length >= this.o.total;
-  }
-
-  fail(source: string): void {
-    this.prune();
-    const now = this.nowMs();
-    this.all.push(now);
-    if (!this.failures.has(source) && this.failures.size >= this.o.maxSources) {
-      const oldest = this.failures.keys().next().value;
-      if (oldest !== undefined) this.failures.delete(oldest);
-    }
-    const times = this.failures.get(source) ?? [];
-    times.push(now);
-    this.failures.set(source, times);
-  }
 }

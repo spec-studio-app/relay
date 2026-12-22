@@ -7,6 +7,8 @@ import type { Logger } from "../log.js";
 import type { PayloadKey } from "../config.js";
 import type { ListFilter, ReadResult, StateInput, SyncInput, SyncResult } from "../rules/specRules.js";
 import type { TokenPair } from "../rules/configRules.js";
+import type { Area, Facts, PhoneState, ThreadRef } from "../rules/phoneRules.js";
+import type { ThreadInfo, ThreadMessage, ThreadState } from "../rules/threadRules.js";
 import type { BenchListFilter, BenchReadResult, BenchSyncLine, BenchSyncResult } from "../rules/benchRules.js";
 import type {
   Attachment,
@@ -32,6 +34,19 @@ export type StoreKind = "json" | "temporal" | "plugin";
 export interface SpecRef {
   repoKey: string;
   slug: string;
+}
+
+/** A message for the Mac. */
+export interface StoreSend {
+  text: string;
+  replyTo?: string;
+  attachments?: Attachment[];
+  /**
+   * The user wrote it on the iPhone. Only the phone hub gives it: the tools of
+   * Claude AI never do. `id` is the phone's own ID of the message; the same ID
+   * two times gives one message. A SendRefused error refuses it for good.
+   */
+  phone?: { id: string; answers?: string };
 }
 
 /** A sync frame with "linesInStore": no lines and no state. */
@@ -92,7 +107,7 @@ export interface SpecStore {
   /** The agent's gone frame: the spec no longer exists on the Mac. */
   gone(spec: SpecRef): Promise<void>;
   /** Add a message from Claude AI to the spec's Mac inbox. */
-  send(spec: SpecRef, input: { text: string; replyTo?: string; attachments?: Attachment[] }): Promise<{ seq: number; message: Message }>;
+  send(spec: SpecRef, input: StoreSend): Promise<{ seq: number; message: Message }>;
   /** The Mac wrote the message to disk (or refused it with an error). */
   ack(spec: SpecRef, seq: number, error?: string): Promise<{ removed: boolean }>;
   /** Messages for Claude AI after the cursor. Waits up to waitMs for a new one. */
@@ -117,7 +132,7 @@ export interface BenchStore {
   /** The bench's state, or null when the store has no such bench. */
   get(bench: { repoKey: string }): Promise<BenchState | null>;
   /** Add a message from Claude AI to the bench's Mac inbox. Refused when Claude AI cannot message the bench. */
-  send(bench: { repoKey: string }, input: { text: string; replyTo?: string; attachments?: Attachment[] }): Promise<{ seq: number; message: BenchMessage }>;
+  send(bench: { repoKey: string }, input: StoreSend): Promise<{ seq: number; message: BenchMessage }>;
   /** The Mac wrote the message to disk (or refused it with an error). */
   ack(bench: { repoKey: string }, seq: number, error?: string): Promise<{ removed: boolean }>;
   /** The bench's reply lines (bench-sync). It makes the bench when the store has none. */
@@ -157,6 +172,85 @@ export interface RelayConfigStore {
   revoke(hash: string, clientId: string): Promise<void>;
 }
 
+/** A thread with the facts of its spec or chat. */
+export interface OpenThread {
+  facts: Facts;
+  /** Null when it has no message yet. */
+  thread: ThreadState | null;
+}
+
+/** What changed in the store, for the phone hub and the pushes. The changes of one thread come in order. */
+export type PhoneChange =
+  | {
+      type: "thread";
+      thread: string;
+      /** Null when the spec is gone or closed. */
+      facts: Facts | null;
+      /** True when the spec shipped (for a thread that is gone). */
+      shipped: boolean;
+      /** The new messages, and the ones with a new delivery. */
+      messages: ThreadMessage[];
+      /** All messages of the thread, in the place of the ones that a phone has: known messages got a new seq, or the spec was made again. */
+      all?: ThreadMessage[];
+      /** The thread's seqs. Missing: they did not change. */
+      info?: ThreadInfo | null;
+      /** The thread started with this change, so its messages can be old ones. */
+      made: boolean;
+      /** With null facts: the spec's folder is gone, and the same spec can come back. */
+      dropped?: true;
+      /** Another spec with the same slug starts with this change. */
+      again?: true;
+    }
+  | { type: "phone"; phone: PhoneState }
+  | { type: "phone-gone"; id: string }
+  | { type: "areas"; areas: Area[] };
+
+export interface PushNeed {
+  at: number;
+  done: boolean;
+  /** The spec is dropped. When the same spec comes back, the user knows its need already. */
+  dropped?: true;
+}
+
+/** The state of the pushes: what a restart must not send again. */
+export interface PushRecord {
+  /** The threads that need the user: since when the relay knows it, and whether its notification is done. */
+  needs: Record<string, PushNeed>;
+  /** The time of the last message notification, by `<phone ID> <thread>`. */
+  messages: Record<string, number>;
+}
+
+/** The iPhones: the pairing, the threads, and what the phone hub keeps (docs/phone-wire.md). */
+export interface PhoneStore {
+  /** Set a new pairing code. The old code stops working. */
+  setCode(code: { hash: string; expiresAt: number }): Promise<void>;
+  /** True when the hash is the live pairing code. It does not use the code. */
+  codeValid(codeHash: string): Promise<boolean>;
+  /** Pair a phone: null when the code was not valid. The code works once. */
+  pair(codeHash: string, phone: { hash: string; name: string }, at: Date): Promise<PhoneState | null>;
+  /** The ID of the phone with this SHA-256 (hex) of a secret, or null. */
+  phoneOf(secretHash: string): Promise<string | null>;
+  phones(): Promise<PhoneState[]>;
+  phone(id: string): Promise<PhoneState | null>;
+  /** Change a phone. The function returns false when it changed nothing. Null: the phone is not paired. */
+  update(id: string, change: (phone: PhoneState) => boolean): Promise<PhoneState | null>;
+  /** Forget a phone. False when it was not paired. */
+  remove(id: string): Promise<boolean>;
+  /** The thread, brought up to the state of its spec or chat. Null: the relay has no such spec or chat. */
+  thread(ref: ThreadRef): Promise<OpenThread | null>;
+  /** Every spec and chat, with its thread. */
+  threads(): Promise<OpenThread[]>;
+  areas(): Promise<Area[]>;
+  setAreas(areas: Area[]): Promise<void>;
+  /** The Mac's last contact, also from before a restart. */
+  macSeen(): Promise<string | null>;
+  setMacSeen(at: Date): Promise<void>;
+  pushes(): Promise<PushRecord | null>;
+  setPushes(record: PushRecord): Promise<void>;
+  /** Get each change. The result ends it. */
+  watch(listener: (change: PhoneChange) => void): () => void;
+}
+
 export interface StoreStartOptions {
   log: Logger;
   /** The console for the owner: the pairing code goes here, never to the log. */
@@ -173,6 +267,7 @@ export interface RelayStore {
   specs: SpecStore;
   benches: BenchStore;
   config: RelayConfigStore;
+  phones: PhoneStore;
   /**
    * The plugin's name and storeId, from its last handshake. Null when the
    * plugin gave no storeId. Only the plugin store has it.

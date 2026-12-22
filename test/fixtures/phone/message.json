@@ -1,0 +1,14 @@
+{
+  "type": "message",
+  "thread": "spec:1a2b3c4d5e6f:newsletter",
+  "message": {
+    "id": "6f1c2f0e-1f55-4c39-9a53-2d1f6a0f9b11",
+    "seq": 2,
+    "from": "user",
+    "via": "iphone",
+    "text": "Approve",
+    "at": "2026-12-20T21:41:00Z",
+    "delivery": "failed",
+    "reason": "The spec is merged."
+  }
+}

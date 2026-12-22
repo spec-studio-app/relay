@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
@@ -120,6 +121,19 @@ test("Temporal auth: plain, tls, api-key and mtls", () => {
   assert.ok(!both.includes("key-123"));
   assert.match(errorOf({ ...validEnv(), TEMPORAL_AUTH: "magic" }), /TEMPORAL_AUTH/);
   assert.match(errorOf({ ...validEnv(), TEMPORAL_TLS_CERT: "/no/such/file", TEMPORAL_TLS_KEY: "/no/such/file" }), /TEMPORAL_TLS_CERT/);
+});
+
+test("the APNs settings: all three or none, with \\n in the key, and no value in an error", () => {
+  assert.equal(loadConfig(validEnv()).apns, null);
+  const pem = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ type: "pkcs8", format: "pem" }) as string;
+  const apns = { APNS_KEY: pem.replace(/\n/g, "\\n"), APNS_KEY_ID: "KEYID12345", APNS_TEAM_ID: "TEAMID1234" };
+  const config = loadConfig({ ...validEnv(), ...apns });
+  assert.deepEqual(config.apns, { key: pem, keyId: "KEYID12345", teamId: "TEAMID1234", topic: "io.loomis.specstudio" });
+  assert.equal(loadConfig({ ...validEnv(), ...apns, APNS_TOPIC: "com.example.app" }).apns?.topic, "com.example.app");
+  for (const name of Object.keys(apns)) {
+    assert.throws(() => loadConfig({ ...validEnv(), ...apns, [name]: undefined }), (e: Error) => e.message.includes(name) && !e.message.includes("BEGIN"));
+  }
+  assert.throws(() => loadConfig({ ...validEnv(), ...apns, APNS_KEY: "PRIVATE-VALUE" }), (e: Error) => /APNS_KEY is not a valid key/.test(e.message) && !e.message.includes("PRIVATE-VALUE"));
 });
 
 test("the bucket: all four settings or none", () => {

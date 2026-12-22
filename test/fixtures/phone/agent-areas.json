@@ -1,0 +1,12 @@
+{
+  "type": "areas",
+  "areas": [
+    {
+      "name": "Workshop",
+      "color": "blue",
+      "repos": [
+        "/Users/me/code/platform"
+      ]
+    }
+  ]
+}

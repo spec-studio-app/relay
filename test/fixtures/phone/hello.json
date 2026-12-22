@@ -1,0 +1,8 @@
+{
+  "type": "hello",
+  "wires": [
+    1
+  ],
+  "appVersion": "1.0",
+  "name": "iPhone"
+}

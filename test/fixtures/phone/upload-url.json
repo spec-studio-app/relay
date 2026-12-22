@@ -1,0 +1,10 @@
+{
+  "type": "upload-url",
+  "id": "u-1",
+  "ok": true,
+  "url": "https://bucket.example/put",
+  "objectKey": "prod/1a2b3c4d5e6f/newsletter/9f-board.jpg",
+  "headers": {
+    "Content-Type": "image/jpeg"
+  }
+}

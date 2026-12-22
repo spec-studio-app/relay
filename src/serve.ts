@@ -9,6 +9,7 @@ import { MessageTools } from "./messages.js";
 import { Attachments } from "./attachments.js";
 import { openStore, storeReasonText } from "./store/index.js";
 import { storeAgentBackend, storeOAuthStore } from "./store/adapters.js";
+import { ApnsClient } from "./phone/apns.js";
 import { StoreGate } from "./store/gate.js";
 import type { PluginStoreOptions } from "./store/plugin/index.js";
 
@@ -68,9 +69,18 @@ export async function serve(
       config: gate.config,
       attachments,
       identity: () => gate.identity(),
+      phones: gate.phones,
     }),
     offline: new OfflineTools({ specs: gate.specs, benches: gate.benches, config: gate.config }),
     oauthStore: storeOAuthStore(gate.config),
+    phones: {
+      store: gate.phones,
+      specs: gate.specs,
+      benches: gate.benches,
+      attachments,
+      archivedRepos: async () => (await gate.config.archivedRepos())?.repos ?? null,
+      apns: config.apns ? new ApnsClient({ settings: config.apns }) : null,
+    },
     localTools: (hub) =>
       new MessageTools({
         specs: gate.specs,
@@ -131,6 +141,7 @@ export async function serve(
       return;
     }
     gate.open(store);
+    relay.startPhones();
     log({ event: "store_ready", moving: gate.movingIds().length });
   })();
   ready.catch(() => undefined);
