@@ -34,6 +34,8 @@ export const MAX_TEXT = 20_000;
 export const MAX_ATTACHMENTS = 10;
 const MAX_FRAME_BYTES = 1024 * 1024;
 const NO_THREAD_TEXT = "There is no such thread.";
+/** The actions that take a row out of the user's way. */
+const PUT_AWAY: ReadonlySet<string> = new Set(["nap", "pause", "archive"]);
 /** What the app says when the relay itself fails. */
 const failureText = (error: unknown): string => (error instanceof StoreUnavailableError ? error.message : "The relay cannot do this now.");
 const NO_FILE_TEXT = "The relay does not have this file.";
@@ -470,7 +472,11 @@ export class PhoneHub {
       },
       this.o.actionTimeoutMs ?? ACTION_TIMEOUT_MS,
     );
-    if (result.ok) return answer({ ok: true });
+    if (result.ok) {
+      // They put the row away: they know what it says, as for an open thread. A nap does not hide the row.
+      if (PUT_AWAY.has(action)) this.o.pushes.opened(String(m.thread));
+      return answer({ ok: true });
+    }
     // The agent answers for the app: "no-answer" is an app that did not answer it.
     const known = result.code === "works" || result.code === "no-answer" ? result.code : "refused";
     const code = result.offline ? "offline" : result.answered ? known : "no-answer";

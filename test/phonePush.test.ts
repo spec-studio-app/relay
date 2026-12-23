@@ -3,9 +3,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createPublicKey, verify } from "node:crypto";
-import { AGENT_SECRET, sleep } from "./helpers.js";
+import { AGENT_SECRET, connectAgent, sleep } from "./helpers.js";
 import { bearer, fixture } from "./phoneClient.js";
-import { START, key, keyPair, show, spec, working, world, yours } from "./pushWorld.js";
+import { MINUTE, REPO, START, key, keyPair, show, spec, working, world, yours } from "./pushWorld.js";
 import { eventually, skipWithoutBundled } from "./storeHarness.js";
 
 const skip = skipWithoutBundled();
@@ -88,6 +88,31 @@ test("phone-row-actions R5.S2, R5.S4, R5.S5: a row that the user put away in its
     await w.turn("s", yours);
     w.clock.advance(60_000);
     await w.count(1);
+  });
+});
+
+test("phone-row-actions R5.S2, R5.S3: a nap from the phone drops the message that waits, and clears the one that shows", { skip }, async () => {
+  await world(async (w) => {
+    const { phone } = await w.phone("aa".repeat(32));
+    const agent = await connectAgent(w.t.base, AGENT_SECRET, { type: "hello", version: 3, wires: [3], agentVersion: "0.20.0", repos: [REPO] });
+    await agent.next("welcome");
+    const nap = async (slug: string, ok: boolean) => {
+      agent.answer = () => ({ ok, text: "" });
+      phone.send({ type: "action", id: `${slug}-${ok}`, thread: key(slug), action: "nap" });
+      assert.equal((await phone.next("action-result", (f) => f.id === `${slug}-${ok}`)).ok, ok);
+    };
+    await w.say("s", 2, "The report is ready.");
+    await w.say("t", 2, "Another report.");
+    // A nap that the Mac refuses changes nothing.
+    await nap("t", false);
+    await nap("s", true);
+    await w.turn("s", { turn: "asleep", needsYou: false });
+    w.clock.advance(MINUTE);
+    const [push] = await w.count(1);
+    assert.equal(push.body.aps["content-available"], undefined);
+    await nap("t", true);
+    const all = await w.all(2);
+    assert.equal(all[1].body.kind, "clear");
   });
 });
 
