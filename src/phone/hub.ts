@@ -51,7 +51,7 @@ export interface PhonePushes {
   test(phoneId: string): Promise<string | null>;
   /** The notice that the phone shows now, or null. Undefined: the relay does not know it. */
   noticeId(phoneId: string): string | null | undefined;
-  /** The user has this thread on the screen of a phone. */
+  /** The user saw this thread up to its last message on a phone. An open thread is not enough: it can show its documents. */
   opened(thread: string): void;
 }
 
@@ -352,7 +352,6 @@ export class PhoneHub {
       return this.refuse(s, "open", NO_THREAD_TEXT);
     }
     this.thread(s, this.o.board.put(opened), opened.thread?.messages ?? [], ref?.kind === "spec" ? (record?.documents ?? []) : null);
-    this.o.pushes.opened(thread);
   }
 
   /** Send the full thread, with the details and the documents after it. It replaces what the phone has. */
@@ -368,9 +367,12 @@ export class PhoneHub {
 
   private async read(s: Session, m: Frame): Promise<void> {
     const thread = String(m.thread);
-    const info = this.o.board.get(thread)?.info;
+    const entry = this.o.board.get(thread);
     if (typeof m.upTo !== "number" || !Number.isInteger(m.upTo) || m.upTo < 0) return this.refuse(s, "read", "The read frame is not valid.");
-    if (!info) return;
+    if (!entry) return;
+    const { info } = entry;
+    // A thread that never had a message: the user saw all of it, for example its first question.
+    if (!info) return this.o.pushes.opened(thread);
     const upTo = m.upTo;
     await this.o.store.update(s.phoneId, (phone) => readUpTo(phone, thread, info, upTo));
     if (upTo >= info.last) this.o.pushes.opened(thread);

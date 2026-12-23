@@ -41,7 +41,7 @@ A wrong secret gets HTTP 401 at the upgrade. Close codes: 4001 `unpaired`, 4002 
 - `hello` `{ wires: [1], appVersion, name }`. It must be the first frame.
 - `open` `{ thread }`: the thread is on the screen. The relay answers with `thread`, then sends each new or changed message. One open thread for each socket.
 - `close` `{ thread }`: the thread left the screen.
-- `read` `{ thread, upTo }`: the thread's seq that the user saw. It moves only this phone's cursor, and never back.
+- `read` `{ thread, upTo }`: the thread's seq that the user saw, or 0 for a thread with no message. It moves only this phone's cursor, and never back.
 - `send` `{ id, thread, text, answers?, attachments?: [{ objectKey, filename, contentType, size, sha256 }] }`. `id` is a UUID that the phone makes. The same `id` two times gives one message.
 - `upload` `{ id, thread, filename, contentType, size, sha256 }`: ask for a signed PUT URL.
 - `download` `{ id, objectKey }`: ask for a signed GET URL.
@@ -149,7 +149,7 @@ A phone shows one notification at most for all rows. A row goes into it when it 
 - at the earliest one minute after the event, and
 - when the user is away: the Mac had no input for `awayAfterMs`, or it is locked or asleep, or the relay got no `presence` for 2 minutes. A Mac that never sent a `presence` counts as away.
 
-A row leaves the notification when the user sees it on the Mac (`seen`), opens it on a phone (`open`, or a `read` up to its last message), answers it, or mutes it, and when the row no longer needs them.
+A row leaves the notification when the user sees it on the Mac (`seen`), reads it on a phone (a `read` up to its last message; an `open` does not count, because an open thread can show its documents), answers it, or mutes it, and when the row no longer needs them.
 
 There are three pushes for it. The first two have the same `apns-collapse-id`, so each one takes the place of the last one:
 
