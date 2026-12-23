@@ -319,7 +319,7 @@ Spec Studio for iPhone connects to the relay at `/phone`. It shows the specs and
 
 ### Notifications
 
-The relay sends a notification when a spec or a chat needs the user for one minute, and when a session sends a message. The payload has an ID, a kind and a general text, for example "A spec needs you.". It has no title and no message: the app gets them from the relay.
+The relay sends a notification when a spec or a chat needs the user, or when a session sent a message, and the user is away from the Mac. The Mac app reports if the user is there, and has the setting for the time. The iPhone shows one notification for all rows. With a Mac app from before this rule, each notification goes out after one minute. The payload has an ID, a kind and a general text, for example "A spec needs you.". It has no title and no message: the app gets them from the relay.
 
 1. In the Apple developer account, open "Keys", and make a key with "Apple Push Notifications service (APNs)". Select the environment "Sandbox & Production".
 2. Download the `.p8` file. Apple gives it only one time.

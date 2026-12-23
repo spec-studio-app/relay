@@ -49,6 +49,10 @@ export interface PhonePushes {
   readonly enabled: boolean;
   /** Send the test notification. Null: Apple took it. Else the reason for the user. */
   test(phoneId: string): Promise<string | null>;
+  /** The notice that the phone shows now, or null. Undefined: the relay does not know it. */
+  noticeId(phoneId: string): string | null | undefined;
+  /** The user has this thread on the screen of a phone. */
+  opened(thread: string): void;
 }
 
 export interface PhoneHubOptions {
@@ -312,6 +316,7 @@ export class PhoneHub {
     });
     if (!phone) return this.endUnpaired(s);
     this.o.log({ event: "phone_hello", appVersion: typeof m.appVersion === "string" ? m.appVersion.slice(0, 40) : undefined });
+    const noticeId = this.o.pushes.noticeId(s.phoneId);
     this.send(s, {
       type: "welcome",
       version: Math.max(...PHONE_WIRES),
@@ -324,6 +329,7 @@ export class PhoneHub {
       documents: true,
       settings: phone.settings,
       mutes: phone.mutes,
+      ...(noticeId === undefined ? {} : { noticeId }),
     });
     const rows = this.o.board.rows(phone);
     s.rows = new Map(rows.map((row) => [row.thread, JSON.stringify(row)]));
@@ -346,6 +352,7 @@ export class PhoneHub {
       return this.refuse(s, "open", NO_THREAD_TEXT);
     }
     this.thread(s, this.o.board.put(opened), opened.thread?.messages ?? [], ref?.kind === "spec" ? (record?.documents ?? []) : null);
+    this.o.pushes.opened(thread);
   }
 
   /** Send the full thread, with the details and the documents after it. It replaces what the phone has. */
@@ -366,6 +373,7 @@ export class PhoneHub {
     if (!info) return;
     const upTo = m.upTo;
     await this.o.store.update(s.phoneId, (phone) => readUpTo(phone, thread, info, upTo));
+    if (upTo >= info.last) this.o.pushes.opened(thread);
     for (const other of this.sessions) if (other.phoneId === s.phoneId) this.row(other, thread, false);
   }
 

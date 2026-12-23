@@ -32,9 +32,9 @@ export type PushEnvironment = "development" | "production";
 /** The text of a notification. The push itself has only the ID. */
 export interface Notice {
   id: string;
-  /** Null for the test notification. */
+  /** Null for the test notification, and for a notification with two rows or more. */
   thread: string | null;
-  kind: "needs-you" | "message" | "test";
+  kind: "needs-you" | "message" | "group" | "test";
   title: string;
   body: string;
   at: string;
@@ -203,6 +203,8 @@ export interface Facts {
   critter: string;
   turn: Turn | null;
   since: string | null;
+  /** The start of the turn from the Mac app. Null when the app does not run: `since` is then a time of the relay. */
+  turnSince: string | null;
   wait: "question" | "permission" | null;
   question: OpenQuestion | null;
   /** The inbox does not show it: paused, shipped, or a chat that left the Mac. */
@@ -282,6 +284,7 @@ export function specFacts(s: SpecWorkflowState): Facts {
     critter: s.spec.slug,
     turn: effectiveTurn(s.turn, s.state),
     since: s.turn?.since ?? s.turnAt ?? lastStatus(s)?.at ?? null,
+    turnSince: s.turn?.since ?? null,
     wait: waitOf(s.turn),
     question: s.turn?.question ?? null,
     hidden: shipped || isPaused(s.state) || s.dropped === true,
@@ -308,6 +311,7 @@ export function chatFacts(s: BenchState): Facts | null {
     // A chat with no turn has no running session.
     turn: s.turn ?? { turn: "asleep", needsYou: false },
     since: s.turn?.since ?? s.turnAt ?? null,
+    turnSince: s.turn?.since ?? null,
     wait: waitOf(s.turn),
     question: s.turn?.question ?? null,
     hidden: s.reason !== null && LEFT_THE_MAC.has(s.reason),

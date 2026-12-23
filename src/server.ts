@@ -255,6 +255,8 @@ export function createRelay(config: RelayConfig): Relay {
     const phones = config.phones;
     const theBoard = (board = new Board({ store: phones.store, archivedRepos: phones.archivedRepos, log }));
     if (phones.apns) pushes = new Pushes({ store: phones.store, board: theBoard, apns: phones.apns, log, clock: phones.pushClock });
+    const thePushes = pushes;
+    if (thePushes) hub.listen({ mac: () => {}, archived: () => {}, presence: (report) => thePushes.presence(report), seen: (thread, at) => thePushes.seen(thread, at) });
     const theHub = (phoneHub = new PhoneHub({
       store: phones.store,
       board: theBoard,
