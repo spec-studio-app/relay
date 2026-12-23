@@ -311,6 +311,33 @@ test("a message that is not due does not keep a row; an archived repo takes its 
   });
 });
 
+test("a spec whose folder goes and comes back is in the notification again, with no sound", { skip }, async () => {
+  await world(async (w) => {
+    const { secret } = await w.phone("aa".repeat(32));
+    const mac = await w.mac();
+    await mac.report({ locked: true });
+    await need(w, "s2");
+    const turn = { ...yours, since: new Date(w.clock.time).toISOString() };
+    w.clock.advance(MINUTE);
+    await w.count(1);
+    let sent = 1;
+    for (const restart of [false, true]) {
+      await w.h.mirror.gone(spec("s2"));
+      assert.equal((await w.all(++sent)).at(-1)!.body.kind, "clear");
+      if (restart) await w.restart();
+      await w.h.mirror.sync(spec("s2"), { lines: [{ line: 1, event: { kind: "status" } }], first: true, state: show("s2"), turn: turn as never });
+      const back = (await w.all(++sent)).at(-1)!;
+      assert.ok(silent(back));
+      assert.equal((await w.text(back, secret)).thread, key("s2"));
+    }
+    await need(w, "s3");
+    // No report after the restart: the user counts as away after 2 minutes.
+    w.clock.advance(2 * MINUTE);
+    await w.count(2);
+    assert.equal((await w.text(w.apple.pushes.at(-1)!, secret)).title, "2 specs need you");
+  });
+});
+
 test("an unseen message stays when its folder goes and comes back", { skip }, async () => {
   await world(async (w) => {
     await w.phone("aa".repeat(32));

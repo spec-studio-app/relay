@@ -90,6 +90,8 @@ export class Pushes implements PhonePushes {
   /** The changes from before the start. */
   private early: ThreadChange[] = [];
   private earlyOpened = new Set<string>();
+  /** The folder of these specs came back (a git checkout): their rows go back into the notification with no sound. */
+  private readonly returned = new Set<string>();
   private saves: Promise<void> = Promise.resolve();
   /** The rounds go one after the other: two of them never send for the same row. */
   private rounds: Promise<void> = Promise.resolve();
@@ -260,7 +262,10 @@ export class Pushes implements PhonePushes {
       delete this.record.needs[thread];
       return;
     }
-    if (known) delete known.dropped;
+    if (known?.dropped) {
+      delete known.dropped;
+      if (known.told) this.returned.add(thread);
+    }
     // They saw the old need, and the session asks the next thing: that is a new need. Only a time
     // of the Mac app can say so: when the app quits, the row has a time of the relay, which is later.
     if (known && (known.seen === undefined || !(Date.parse(this.o.board.get(thread)?.facts.turnSince ?? "") > known.seen))) return;
@@ -279,7 +284,10 @@ export class Pushes implements PhonePushes {
       return;
     }
     if (change.again || !this.tellsNews(entry)) delete this.record.news[thread];
-    else if (old) delete old.gone;
+    else if (old?.gone) {
+      delete old.gone;
+      this.returned.add(thread);
+    }
     if (!this.tellsNews(entry)) return;
     const now = this.clock.now();
     for (const message of messages) {
@@ -352,6 +360,7 @@ export class Pushes implements PhonePushes {
       // A need and a message of one row are one notification.
       if (need && !need.done && need.seen === undefined) {
         what.need = need.done = true;
+        need.told = true;
         undo.push(() => (need.done = false));
       }
       if (item && !item.done) {
@@ -374,8 +383,10 @@ export class Pushes implements PhonePushes {
         return;
       }
     }
+    const returned = [...this.returned];
+    this.returned.clear();
     const phones = [...this.o.board.phones.values()].filter((phone) => phone.push);
-    await Promise.all(phones.map((phone) => this.bring(phone, due).catch(() => this.o.log({ event: "phone_push_failed", reason: "store" }))));
+    await Promise.all(phones.map((phone) => this.bring(phone, due, returned).catch(() => this.o.log({ event: "phone_push_failed", reason: "store" }))));
   }
 
   /** The unseen message of the thread, when a notification told the user of it or of an older one. */
@@ -393,9 +404,9 @@ export class Pushes implements PhonePushes {
   }
 
   /** Bring the notification of one phone up to date. */
-  private async bring(phone: PhoneState, due: Map<string, Due>): Promise<void> {
+  private async bring(phone: PhoneState, due: Map<string, Due>, returned: string[]): Promise<void> {
     const old = this.record.out[phone.id];
-    const threads = new Set([...(old?.rows.map((row) => row.thread) ?? []), ...due.keys()]);
+    const threads = new Set([...(old?.rows.map((row) => row.thread) ?? []), ...returned, ...due.keys()]);
     const all = [...threads].flatMap((thread) => this.rowFor(phone, thread) ?? []);
     const rows = [...all.filter((row) => row.kind === "needs-you"), ...all.filter((row) => row.kind === "message")];
     const { needsYou, messages } = phone.settings;
