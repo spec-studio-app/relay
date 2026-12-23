@@ -100,6 +100,14 @@ export class StoreGate {
         return phones().thread(ref);
       },
       threads: async () => phones().threads(),
+      documents: async (s) => {
+        spec(s);
+        return phones().documents(s);
+      },
+      setDocuments: async (s, record) => {
+        spec(s);
+        return phones().setDocuments(s, record);
+      },
       areas: async () => phones().areas(),
       setAreas: async (areas) => phones().setAreas(areas),
       macSeen: async () => phones().macSeen(),

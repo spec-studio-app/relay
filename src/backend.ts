@@ -1,6 +1,8 @@
 // What the agent hub needs from the store. The hub's tests without a store give
 // no backend: the hub then speaks wire version 1 only.
-import type { Attachments, UploadUrlAnswer } from "./attachments.js";
+import type { UploadUrlAnswer } from "./attachments.js";
+import type { DocumentsAnswer } from "./documents.js";
+import type { DocumentEntry } from "./rules/documentRules.js";
 import type { SyncInput, SyncResult } from "./rules/specRules.js";
 import type { StoreIdentity, StoreSyncInput } from "./store/types.js";
 import type { Area } from "./rules/phoneRules.js";
@@ -58,6 +60,13 @@ export interface AgentBackend {
   pendingForMac(): Promise<Array<{ spec: SpecAddress; message: Message }>>;
   /** The agent's areas frame. Without it the relay does not say that it has a phone hub. */
   areas?(areas: Area[]): Promise<void>;
+  /** The documents of the specs. Without it the relay does not say that it takes documents. */
+  documents?: {
+    /** The agent's documents frame: the full list of a spec. */
+    list(spec: SpecAddress, documents: DocumentEntry[]): Promise<DocumentsAnswer>;
+    /** A signed PUT URL for a document (upload-url with "document"). */
+    uploadUrl(spec: SpecAddress, sha256: string, filename: string, contentType: string, size: number): Promise<UploadUrlAnswer>;
+  };
   /** The benches. Without it the relay does not say that it knows benches. */
   benches?: BenchBackend;
 }

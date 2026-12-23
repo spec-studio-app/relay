@@ -55,6 +55,14 @@ export class Attachments {
     return `${this.prefix(owner)}${randomUUID()}-${safeFilename(filename)}`;
   }
 
+  /**
+   * The object key of a spec's document: always the same for the same bytes and
+   * name. No attachment has this segment: its key goes on with a UUID.
+   */
+  documentKey(spec: SpecAddress, sha256: string, filename: string): string {
+    return `${this.prefix(spec)}_docs/${sha256}-${safeFilename(filename).replace(/\.{2,}/g, "_")}`;
+  }
+
   /** True when the object key belongs to this spec (or bench) of this deploy. */
   belongsTo(objectKey: string, owner: AttachmentOwner): boolean {
     return objectKey.startsWith(this.prefix(owner)) && !objectKey.includes("..");
@@ -84,15 +92,29 @@ export class Attachments {
   }
 
   /** The agent's upload-url: a signed PUT URL for a session attachment. */
-  async uploadUrl(spec: AttachmentOwner, filename: string, contentType: string, size: number): Promise<UploadUrlAnswer> {
+  uploadUrl(spec: AttachmentOwner, filename: string, contentType: string, size: number): Promise<UploadUrlAnswer> {
+    return this.signUpload(() => this.newKey(spec, filename), contentType, size);
+  }
+
+  /** The agent's upload-url with "document": a signed PUT URL for a document of a spec. */
+  documentUploadUrl(spec: SpecAddress, sha256: string, filename: string, contentType: string, size: number): Promise<UploadUrlAnswer> {
+    return this.signUpload(() => this.documentKey(spec, sha256, filename), contentType, size);
+  }
+
+  private async signUpload(keyOf: () => string, contentType: string, size: number): Promise<UploadUrlAnswer> {
     if (!this.o.bucket) return { ok: false, text: NO_BUCKET_TEXT };
     if (!Number.isFinite(size) || size < 0) return { ok: false, text: "The size is not valid." };
     if (size > this.o.maxBytes) {
       return { ok: false, text: `The file is ${size} bytes. ${limitText(this.o.maxBytes)}` };
     }
-    const objectKey = this.newKey(spec, filename);
+    const objectKey = keyOf();
     const url = await this.o.bucket.signPut(objectKey, contentType);
     return { ok: true, url, objectKey, headers: { "Content-Type": contentType } };
+  }
+
+  /** Remove one object. */
+  async remove(objectKey: string): Promise<void> {
+    await this.o.bucket!.remove(objectKey);
   }
 
   /** A signed GET URL for an object of this deploy, or null. */

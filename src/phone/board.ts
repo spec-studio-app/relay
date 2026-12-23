@@ -126,6 +126,7 @@ export class Board {
       for (const l of this.listeners) l.all();
       return;
     }
+    if (change.type === "documents") return;
     const old = this.entries.get(change.thread);
     // With no seqs here, the ones that the load reads count, also after a second change.
     if (change.info !== undefined) this.touched.add(change.thread);

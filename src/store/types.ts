@@ -8,6 +8,7 @@ import type { PayloadKey } from "../config.js";
 import type { ListFilter, ReadResult, StateInput, SyncInput, SyncResult } from "../rules/specRules.js";
 import type { TokenPair } from "../rules/configRules.js";
 import type { Area, Facts, PhoneState, ThreadRef } from "../rules/phoneRules.js";
+import type { DocumentRecord, SpecDocument } from "../rules/documentRules.js";
 import type { ThreadInfo, ThreadMessage, ThreadState } from "../rules/threadRules.js";
 import type { BenchListFilter, BenchReadResult, BenchSyncLine, BenchSyncResult } from "../rules/benchRules.js";
 import type {
@@ -201,6 +202,7 @@ export type PhoneChange =
       /** Another spec with the same slug starts with this change. */
       again?: true;
     }
+  | { type: "documents"; thread: string; documents: SpecDocument[] }
   | { type: "phone"; phone: PhoneState }
   | { type: "phone-gone"; id: string }
   | { type: "areas"; areas: Area[] };
@@ -240,6 +242,10 @@ export interface PhoneStore {
   thread(ref: ThreadRef): Promise<OpenThread | null>;
   /** Every spec and chat, with its thread. */
   threads(): Promise<OpenThread[]>;
+  /** The documents of a spec. Null: the relay has no such spec, or its folder is gone. */
+  documents(spec: SpecRef): Promise<DocumentRecord | null>;
+  /** Keep the documents of an open spec. False: the spec closed, shipped or left the Mac, or it is another one than the record's. */
+  setDocuments(spec: SpecRef, record: DocumentRecord): Promise<boolean>;
   areas(): Promise<Area[]>;
   setAreas(areas: Area[]): Promise<void>;
   /** The Mac's last contact, also from before a restart. */

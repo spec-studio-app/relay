@@ -4,6 +4,8 @@ import type { OAuthClientInformationFull } from "@modelcontextprotocol/sdk/share
 import type { OAuthStore } from "../oauth.js";
 import type { AgentBackend } from "../backend.js";
 import type { Attachments } from "../attachments.js";
+import { SpecDocuments } from "../documents.js";
+import type { Logger } from "../log.js";
 import type { BenchAddress, BenchMessage, Message, SpecAddress, StoredClient } from "../rules/types.js";
 import type { BenchStore, PhoneStore, RelayConfigStore, SpecStore, StoreIdentity } from "./types.js";
 import { repoKeyOf } from "./address.js";
@@ -34,11 +36,14 @@ export function storeAgentBackend(deps: {
   /** The store's plugin and storeId (the plugin store). Without it the relay refuses linesInStore frames. */
   identity?: () => StoreIdentity | null;
   /** The iPhones. Without it the relay does not say that it has a phone hub. */
-  phones?: Pick<PhoneStore, "setAreas">;
+  phones?: Pick<PhoneStore, "setAreas" | "documents" | "setDocuments">;
+  log?: Logger;
 }): AgentBackend {
   const benches = deps.benches;
   const identity = deps.identity;
   const specs = deps.specs;
+  // The documents need both: the store has the lists, and the bucket has the bytes.
+  const documents = deps.phones && deps.attachments.enabled ? new SpecDocuments({ store: deps.phones, specs, attachments: deps.attachments, ...(deps.log ? { log: deps.log } : {}) }) : null;
   return {
     ...(identity && specs.syncFromStore
       ? {
@@ -78,6 +83,14 @@ export function storeAgentBackend(deps: {
               }
               return out;
             },
+          },
+        }
+      : {}),
+    ...(documents
+      ? {
+          documents: {
+            list: (spec, list) => documents.list(spec, list),
+            uploadUrl: (spec, sha256, filename, contentType, size) => documents.uploadUrl(spec, sha256, filename, contentType, size),
           },
         }
       : {}),
