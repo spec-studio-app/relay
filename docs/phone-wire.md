@@ -28,7 +28,7 @@ A relay before 0.11.0 answers 404 to `POST /agent/phones/code`. The Mac then say
 | `POST /phone/pair` `{ "code", "name" }` (no secret) | 200 `{ "secret", "phoneId", "relayVersion" }`. 403 for a wrong, used or old code. 429 after too many wrong codes. |
 | `POST /phone/unpair` | 204. The phone removes itself. |
 | `GET /phone/summary` | 200 `{ "at", "needsYou": <count>, "top": <row> or null, "mac": <mac> }`. For the widget. |
-| `GET /phone/notice/:id` | 200 `{ "thread", "kind", "title", "body" }`. `thread` is null for the test notification. 404 when the notice is gone or belongs to another phone. |
+| `GET /phone/notice/:id` | 200 `{ "thread", "kind", "title", "body" }`. `thread` is null for the test notification and for a notification with two rows or more. 404 when the notice is gone or belongs to another phone. |
 
 The phone sends `Authorization: Bearer <phone secret>`. 401 means that the phone is not paired any more: the app deletes its data. 503 means that the store is not available: the app keeps its data and tries again.
 
@@ -52,7 +52,7 @@ A wrong secret gets HTTP 401 at the upgrade. Close codes: 4001 `unpaired`, 4002 
 
 ### Relay to phone
 
-- `welcome` `{ version: 1, wires: [1], relayVersion, phoneId, pushes: bool, attachments: bool, attachmentMaxBytes, settings, mutes: [thread] }`.
+- `welcome` `{ version: 1, wires: [1], relayVersion, phoneId, pushes: bool, attachments: bool, attachmentMaxBytes, settings, mutes: [thread], noticeId? }`. `noticeId` is the notice that the phone shows now, or null for none. The app removes each older notification with another ID, but not the test notification. A relay before 0.12.0 does not send it: the app then removes nothing.
 - `incompatible` `{ tooOld: "app" | "relay", wires, relayVersion, text }`, then close 4002.
 - `inbox` `{ at, mac, rows: [<row>] }`: after the welcome. The full list.
 - `row` `{ row }`: a new or changed row. `row-gone` `{ thread, shipped: bool }`.
@@ -95,12 +95,28 @@ The welcome has `"phones": true`. Only then the agent sends these:
 - In each `turn` (of `sync`, `state` and the bench reports): `wait: "question" | "permission"`, `question: <question>`, and `since: <time>`. Each one is missing when it does not hold.
 - The frame `areas` `{ areas: [{ name, color, repos: [path] }] }`: after the welcome, and at each change.
 
+The welcome has `"presence": true` on a relay from 0.12.0. Only then the agent sends these. The relay answers neither, or sends an `error`:
+
+- `presence` `{ idleMs, locked, asleep, awayAfterMs }`: after the welcome, at each change of the last three, at the first input after a pause, and at least every 30 seconds. `idleMs` is the time since the last input of the user. `awayAfterMs` is the setting of the Mac app; the relay takes 1 to 60 minutes. The frame has no key, no app and no window title.
+- `seen` `{ spec: { repoKey, slug } | bench: { repoKey }, at }`: the user looked at the row in the Mac app, with input. `at` is a time of the Mac's clock. The relay compares it with the `since` of the turn and the time of the message, which are of the same clock.
+
 A message from a phone comes to the agent as a normal `message` or `bench-message` with `from: "coordinator"`, plus `via: "iphone"` and, for an answer, `answers: <question id>` and `answersText: <the text of that question>`. An agent that does not know these fields treats it as a message from Claude AI. Only the phone hub sets them.
 
 ## Push
 
-The payload has these keys and no others:
+A phone shows one notification at most for all rows. A row goes into it when it needs the user, or when its session sent a message that he did not see:
 
-`{ "aps": { "alert": { "body": "A spec needs you." }, "sound": "default", "mutable-content": 1 }, "id": "<notice id>", "kind": "needs-you" | "message" | "test" }`
+- at the earliest one minute after the event, and
+- when the user is away: the Mac had no input for `awayAfterMs`, or it is locked or asleep, or the relay got no `presence` for 2 minutes. A Mac that never sent a `presence` counts as away.
 
-The bodies: `A spec needs you.`, `A chat needs you.`, `A session sent a message.`, `This is a test.`. The extension of the app gets the text with `GET /phone/notice/:id`.
+A row leaves the notification when the user sees it on the Mac (`seen`), opens it on a phone (`open`, or a `read` up to its last message), answers it, or mutes it, and when the row no longer needs him.
+
+There are three pushes for it. The first two have the same `apns-collapse-id`, so each one takes the place of the last one:
+
+1. A new row: `{ "aps": { "alert": { "body": "A spec needs you." }, "sound": "default", "mutable-content": 1 }, "id": "<notice id>", "kind": "needs-you" | "message" | "group" }`
+2. A row left: the same, with `"interruption-level": "passive"` in place of the sound.
+3. The last row left: a background push, `{ "aps": { "content-available": 1 }, "id": "<notice id>", "kind": "clear" }`. The app removes the notification with this ID. iOS can hold it back or drop it: the `noticeId` of the welcome then does the same.
+
+The payload has these keys and no others. The test notification has the kind `test` and its own `apns-collapse-id`.
+
+The bodies: `A spec needs you.`, `A chat needs you.`, `A session sent a message.`, `Your sessions need you.`, `Your sessions sent messages.`, `This is a test.`. The extension of the app gets the text with `GET /phone/notice/:id`: for one row its title and its text, for more rows the counts ("2 specs need you, 1 new message") and the titles.

@@ -31,9 +31,9 @@ export type PushEnvironment = "development" | "production";
 /** The text of a notification. The push itself has only the ID. */
 export interface Notice {
   id: string;
-  /** Null for the test notification. */
+  /** Null for the test notification, and for a notification with two rows or more. */
   thread: string | null;
-  kind: "needs-you" | "message" | "test";
+  kind: "needs-you" | "message" | "group" | "test";
   title: string;
   body: string;
   at: string;

@@ -2,6 +2,7 @@
 // interfaces. Three stores implement them: the JSON store (files on a volume,
 // the default), the Temporal store (one workflow per spec), and the plugin
 // store (a backend plugin, store/plugin/).
+import type { GroupRow } from "../rules/pushRules.js";
 import type { OAuthClientInformationFull } from "@modelcontextprotocol/sdk/shared/auth.js";
 import type { Logger } from "../log.js";
 import type { PayloadKey } from "../config.js";
@@ -207,17 +208,36 @@ export type PhoneChange =
 
 export interface PushNeed {
   at: number;
+  /** Its notification went out, or the user does not need one. */
   done: boolean;
+  /** The user saw this need, on the Mac or on a phone: the time that he saw it, by the Mac's clock. */
+  seen?: number;
   /** The spec is dropped. When the same spec comes back, the user knows its need already. */
   dropped?: true;
+}
+
+/** The newest message of a session that the user did not see. */
+export interface PushNews {
+  /** When the relay got the first message that no notification has told. */
+  at: number;
+  done: boolean;
+  /** When the notification went out. */
+  toldAt?: number;
+  /** The time of the message, by the Mac's clock. */
+  sentAt: number;
+  title: string;
+  body: string;
 }
 
 /** The state of the pushes: what a restart must not send again. */
 export interface PushRecord {
   /** The threads that need the user: since when the relay knows it, and whether its notification is done. */
   needs: Record<string, PushNeed>;
-  /** The time of the last message notification, by `<phone ID> <thread>`. */
-  messages: Record<string, number>;
+  news?: Record<string, PushNews>;
+  /** The notification that each phone shows, by phone ID: the ID of its notice, and its rows. */
+  out?: Record<string, { id: string; rows: GroupRow[] }>;
+  /** The Mac reports its presence, with this away time. A restart then waits for the next report. */
+  awayAfterMs?: number;
 }
 
 /** The iPhones: the pairing, the threads, and what the phone hub keeps (docs/phone-wire.md). */

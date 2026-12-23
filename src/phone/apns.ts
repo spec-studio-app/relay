@@ -20,6 +20,14 @@ const RETRY_MS = 1_000;
 /** `gone`: Apple says that the device token is dead. A status of 0 means no answer. */
 export type ApnsResult = { ok: true } | { ok: false; gone: boolean; status: number; reason: string };
 
+export interface ApnsSend {
+  collapseId?: string;
+  /** An update with no sound: iOS can hold it back to save power. */
+  quiet?: boolean;
+  /** No alert: iOS wakes the app, which removes its notification. */
+  background?: boolean;
+}
+
 export interface ApnsOptions {
   settings: ApnsSettings;
   /** The APNs hosts. The tests give a local server. */
@@ -46,20 +54,28 @@ export class ApnsClient {
     return this.token.value;
   }
 
-  /** Send one alert. It tries a second time after no answer, an error of Apple's server, or an old token. */
-  async send(device: { token: string; environment: ApnsEnvironment }, payload: object): Promise<ApnsResult> {
+  /**
+   * Send one push. It tries a second time after no answer, an error of Apple's server, or an old token.
+   * A push with the collapse ID of an earlier one takes its place on the iPhone.
+   */
+  async send(device: { token: string; environment: ApnsEnvironment }, payload: object, options: ApnsSend = {}): Promise<ApnsResult> {
     // With no answer, Apple can have the first alert: one collapse ID lets the iPhone show the two as one.
-    const collapseId = randomUUID();
-    const first = await this.post(device, payload, collapseId);
+    const headers = {
+      "apns-push-type": options.background ? "background" : "alert",
+      // Apple refuses a background push with the priority 10.
+      "apns-priority": options.background || options.quiet ? "5" : "10",
+      ...(options.background ? {} : { "apns-collapse-id": options.collapseId ?? randomUUID() }),
+    };
+    const first = await this.post(device, payload, headers);
     if (first.ok) return first;
     const expired = first.reason === "ExpiredProviderToken";
     if (first.status !== 0 && first.status < 500 && !expired) return first;
     if (expired) this.token = { at: 0, value: "" };
     await new Promise((resolve) => setTimeout(resolve, this.o.retryMs ?? RETRY_MS));
-    return this.post(device, payload, collapseId);
+    return this.post(device, payload, headers);
   }
 
-  private post(device: { token: string; environment: ApnsEnvironment }, payload: object, collapseId: string): Promise<ApnsResult> {
+  private post(device: { token: string; environment: ApnsEnvironment }, payload: object, headers: Record<string, string>): Promise<ApnsResult> {
     return new Promise((resolve) => {
       const session = connect((this.o.hosts ?? APNS_HOSTS)[device.environment]);
       let status = 0;
@@ -75,9 +91,7 @@ export class ApnsClient {
         ":path": `/3/device/${device.token}`,
         authorization: `bearer ${this.bearer()}`,
         "apns-topic": this.o.settings.topic,
-        "apns-push-type": "alert",
-        "apns-priority": "10",
-        "apns-collapse-id": collapseId,
+        ...headers,
         "content-type": "application/json",
       });
       req.setTimeout(REQUEST_TIMEOUT_MS, () => end(0, "Timeout"));

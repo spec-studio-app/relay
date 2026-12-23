@@ -397,7 +397,7 @@ export function runPhoneConformance(label: string, storage: () => Promise<PhoneS
     });
     await store.phones.setAreas([{ name: "Work", color: "blue", repos: [spec.repo!] }]);
     await store.phones.setMacSeen(new Date("2026-12-20T21:02:00Z"));
-    await store.phones.setPushes({ needs: { [key]: { at: 5, done: true } }, messages: {} });
+    await store.phones.setPushes({ needs: { [key]: { at: 5, done: true } } });
     await store.close();
 
     store = await s.open();
