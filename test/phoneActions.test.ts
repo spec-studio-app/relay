@@ -119,7 +119,10 @@ test("R1.S4, R8.S1: a turn with no actions gives a row with none, and a bad list
   await withRelay(async (t, agent) => {
     await sync(agent, "older", {}, { turn: "yours", needsYou: true });
     await sync(agent, "later", {}, { turn: "idle", needsYou: false, actions: ["snooze", 7, "Not OK", "nap"] });
+    // An older Mac app: no group Paused, because the row would have no way back.
+    await sync(agent, "put-away", { paused: PAUSE }, { turn: "paused", needsYou: false });
     const { rows } = await open(t);
+    assert.deepEqual(rows.map((r) => r.thread), [key("older"), key("later")]);
     assert.equal("actions" in rows[0], false);
     assert.deepEqual(rows[1].actions, ["snooze", "nap"]);
   });
@@ -180,6 +183,29 @@ test("R7.S1: an action for an offline Mac says so at once, and never runs later"
     assert.deepEqual(back.received, []);
     await back.close();
   });
+});
+
+test("R6.S2: a store that fails gives an answer with the id, and nothing goes to the Mac", { skip }, async () => {
+  const h = await harness(null);
+  const t = await h.relay();
+  try {
+    const agent = await connectAgent(t.base, AGENT_SECRET, HELLO);
+    await agent.next("welcome");
+    await sync(agent, "s");
+    const { phone } = await open(t);
+    const update = h.store.phones.update;
+    h.store.phones.update = async () => {
+      throw new Error("The disk is full.");
+    };
+    phone.send(act("s", "pause"));
+    const { id, ok, code } = await phone.next("action-result");
+    h.store.phones.update = update;
+    assert.deepEqual([id, ok, code], ["id-pause", false, "refused"]);
+    assert.deepEqual(agent.received, []);
+  } finally {
+    await t.close();
+    await h.close();
+  }
 });
 
 test("R8.S3: a removed phone does nothing", { skip }, async () => {

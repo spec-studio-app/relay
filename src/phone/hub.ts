@@ -34,6 +34,8 @@ export const MAX_TEXT = 20_000;
 export const MAX_ATTACHMENTS = 10;
 const MAX_FRAME_BYTES = 1024 * 1024;
 const NO_THREAD_TEXT = "There is no such thread.";
+/** What the app says when the relay itself fails. */
+const failureText = (error: unknown): string => (error instanceof StoreUnavailableError ? error.message : "The relay cannot do this now.");
 const NO_FILE_TEXT = "The relay does not have this file.";
 /** The text of a test notification on a relay with no APNs key (R7.S7). */
 export const NO_PUSHES_TEXT = "This relay sends no notifications. Add an APNs key to the relay.";
@@ -258,7 +260,7 @@ export class PhoneHub {
         await this.frame(s, type, m);
       } catch (error) {
         this.o.log({ event: "phone_frame_failed", frame: type, reason: failureReason(error) });
-        this.send(s, { type: "error", frame: type, text: error instanceof StoreUnavailableError ? error.message : "The relay cannot do this now." });
+        this.send(s, { type: "error", frame: type, text: failureText(error) });
         // A lost message or a lost inbox: the app connects again and sends again what has no answer.
         if (type === "send" || type === "hello") s.ws.close(TRY_AGAIN_CLOSE_CODE, "try again later");
       }
@@ -441,7 +443,15 @@ export class PhoneHub {
       return answer({ ok: false, code: "refused", text: `The note is longer than ${MAX_NOTE} characters.` });
     }
     // As for a message: a phone that was removed since the upgrade does nothing.
-    if (!(await this.o.store.update(s.phoneId, () => false))) return this.endUnpaired(s);
+    let paired;
+    try {
+      paired = await this.o.store.update(s.phoneId, () => false);
+    } catch (error) {
+      // An answer with the id: the app must not wait for the Mac, which got nothing.
+      this.o.log({ event: "phone_frame_failed", frame: "action", reason: failureReason(error) });
+      return answer({ ok: false, code: "refused", text: failureText(error) });
+    }
+    if (!paired) return this.endUnpaired(s);
     const result = await this.o.agent.call(
       "row_action",
       {

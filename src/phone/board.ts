@@ -178,12 +178,13 @@ export class Board {
   /**
    * The row for this phone, or null when the inbox does not show it.
    * `actions`: the app knows the actions of a row, so it also lists the
-   * paused specs and the archived chats, which stay quiet (isShown).
+   * paused specs and the archived chats, which stay quiet (isShown). A Mac
+   * app that sends no actions gives no such row: the phone could not take it back.
    */
   row(thread: string, phone: PhoneState, actions = false): Row | null {
     const entry = this.get(thread);
     if (!entry) return null;
-    const putAway = actions && entry.facts.place !== null && !this.isArchived(entry.facts);
+    const putAway = actions && entry.facts.actions !== null && entry.facts.place !== null && !this.isArchived(entry.facts);
     return putAway || this.isShown(entry) ? rowOf(entry.facts, this.areas, unreadOf(phone, thread, entry.info), actions) : null;
   }
 

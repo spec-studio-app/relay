@@ -75,7 +75,7 @@ A wrong secret gets HTTP 401 at the upgrade. Close codes: 4001 `unpaired`, 4002 
 - `line` is the status text for the row. `critter` is the name that decides the critter, as on the Mac: the slug of a spec, and the `<benchKey>` of a chat.
 - `color` is one of `blue purple green orange red yellow brown graphite`, or null with no area.
 - The inbox has no spec that is shipped or in an archived repo.
-- A paused spec has the group `paused`, and an archived chat has the group `archived`. Only an app with the feature `actions` gets these rows. They never count in the summary, and they send no notification.
+- A paused spec has the group `paused`, and an archived chat has the group `archived`. Only an app with the feature `actions` gets these rows, and only from a Mac app that sends `actions` in its turns. They never count in the summary, and they send no notification.
 - `actions`: what the user can do with the row now, as the Mac says: `nap`, `pause`, `archive`, `resume`, `unarchive`. The app leaves out an action that it does not know. The field is missing for an app with no feature `actions`, and when the Mac app is older: the row then has no actions.
 - `unread` counts the messages of the session above this phone's cursor.
 
