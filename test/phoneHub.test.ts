@@ -86,7 +86,7 @@ test("R2.S1, R2.S4: the inbox has each open spec and chat in its group, and no p
       }
       return rows.has("chat:chat-dc33") && !rows.has(key("archived", OLD));
     });
-    phone.send(fixture("hello"));
+    phone.send({ ...fixture("hello"), features: [] });
     const again = await phone.next("inbox");
     assert.deepEqual(again.rows.map((r: Frame) => [r.thread, r.group]), [
       [key("asks-first"), "needsYou"],

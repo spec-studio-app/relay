@@ -18,6 +18,10 @@
     "line": "Review the concept.",
     "since": "2026-12-20T19:41:00Z",
     "unread": 1,
-    "critter": "newsletter"
+    "critter": "newsletter",
+    "actions": [
+      "nap",
+      "pause"
+    ]
   }
 }

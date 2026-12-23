@@ -63,6 +63,8 @@ export interface Turn {
   question?: OpenQuestion;
   /** The time of the last change of the turn, from the app. */
   since?: string;
+  /** What the user can do with the row now, from the app (docs/phone-wire.md). Missing from an older app. */
+  actions?: string[];
 }
 
 /** A question of the session with its options, as the agent sends it (docs/phone-wire.md). */
@@ -503,6 +505,8 @@ export interface BenchScope {
   reach: number;
   /** The repo names that a chat touched (a chat only; an older app sends none). */
   touched?: string[];
+  /** True for an archived chat. Only an app that knows the actions of the iPhone sends it. */
+  archived?: boolean;
 }
 
 /** A message of a bench: `bench` in place of `spec`, and no stage. */

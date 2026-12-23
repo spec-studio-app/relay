@@ -123,7 +123,7 @@ export interface FakeAgent {
   /** Wait for the next frame of this type that passes the check. */
   next(type: string, check?: (frame: Record<string, any>) => boolean, ms?: number): Promise<Record<string, any>>;
   /** Reply to each call with this function. Return undefined to never answer. */
-  answer: ((call: { tool: string; arguments: Record<string, unknown> }) => { ok: boolean; text: string } | undefined) | null;
+  answer: ((call: { tool: string; arguments: Record<string, unknown> }) => { ok: boolean; text: string; code?: string } | undefined) | null;
   /** Resolves with the close code and reason when the connection closes. */
   closed: Promise<{ code: number; reason: string }>;
   close(): Promise<void>;
