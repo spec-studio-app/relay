@@ -210,7 +210,7 @@ export interface PushNeed {
   at: number;
   /** Its notification went out, or the user does not need one. */
   done: boolean;
-  /** The user saw this need, on the Mac or on a phone: the time that he saw it, by the Mac's clock. */
+  /** The user saw this need, on the Mac or on a phone: the time that they saw it, by the Mac's clock. */
   seen?: number;
   /** The spec is dropped. When the same spec comes back, the user knows its need already. */
   dropped?: true;

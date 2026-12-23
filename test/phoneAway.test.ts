@@ -15,7 +15,7 @@ const need = async (w: World, slug: string) => {
   await w.turn(slug, { ...yours, since: new Date(w.clock.time).toISOString() });
 };
 
-test("away R1.S1, R1.S2, R1.S3: the user is at the Mac: no push for a need or a message, and none after his answer", { skip }, async () => {
+test("away R1.S1, R1.S2, R1.S3: the user is at the Mac: no push for a need or a message, and none after their answer", { skip }, async () => {
   await world(async (w) => {
     const { phone } = await w.phone("aa".repeat(32));
     const mac = await w.mac();
@@ -202,7 +202,7 @@ test("away R6, R8: one notification for all rows: it updates with a sound, shrin
     const five = (await onA(4)).at(-1)!;
     assert.equal((await w.text(five, a.secret)).title, "4 specs need you, 1 new message");
 
-    // The user comes back: he opens rows on the Mac, answers one, and opens one on the phone.
+    // The user comes back: they open rows on the Mac, answer one, and open one on the phone.
     await mac.report();
     w.clock.advance(5_000);
     await mac.seen("s");

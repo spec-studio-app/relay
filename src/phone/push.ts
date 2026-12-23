@@ -1,6 +1,6 @@
 // The notifications of the iPhones. A phone shows one notification at most: it
 // holds each spec and chat that needs the user, and each one with a message
-// that he did not see. A row goes into it one minute after its event, when the
+// that they did not see. A row goes into it one minute after its event, when the
 // user is away from the Mac (src/rules/pushRules.ts), and leaves it when the
 // user sees the row on the Mac or on the phone. The payload has no content: the
 // app gets the text with the notice ID (docs/phone-wire.md).
@@ -161,7 +161,7 @@ export class Pushes implements PhonePushes {
     if (this.started && this.see(thread)) this.keep();
   }
 
-  /** The user has the thread on the screen of a phone: he knows what it says now. */
+  /** The user has the thread on the screen of a phone: they know what it says now. */
   opened(thread: string): void {
     if (!this.started) return;
     const known = this.record.needs[thread];
@@ -229,7 +229,7 @@ export class Pushes implements PhonePushes {
       return;
     }
     if (known) delete known.dropped;
-    // He saw the old need, and the session asks the next thing: that is a new need.
+    // They saw the old need, and the session asks the next thing: that is a new need.
     if (known && (known.seen === undefined || this.since(thread) <= known.seen)) return;
     this.record.needs[thread] = { at: this.clock.now(), done: false };
     this.see(thread);
@@ -243,7 +243,7 @@ export class Pushes implements PhonePushes {
     for (const message of messages) {
       const sentAt = Date.parse(message.at) || now;
       if (message.from !== "session") {
-        // He answered: he knows what the session said before. A new `delivery` of an old answer says nothing.
+        // They answered: they know what the session said before. A new `delivery` of an old answer says nothing.
         if (message.from === "user" && this.record.news[thread] && sentAt >= this.record.news[thread].sentAt) delete this.record.news[thread];
         continue;
       }
@@ -297,7 +297,7 @@ export class Pushes implements PhonePushes {
       else next = Math.min(next, at);
     }
     this.wake(next - now);
-    /** The rows whose need comes with a message that went out already: a phone that shows messages told him. */
+    /** The rows whose need comes with a message that went out already: a phone that shows messages told them. */
     const told = new Set<string>();
     const taken: Array<{ done: boolean; toldAt?: number }> = [];
     for (const thread of due) {

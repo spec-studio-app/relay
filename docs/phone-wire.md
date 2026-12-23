@@ -104,12 +104,12 @@ A message from a phone comes to the agent as a normal `message` or `bench-messag
 
 ## Push
 
-A phone shows one notification at most for all rows. A row goes into it when it needs the user, or when its session sent a message that he did not see:
+A phone shows one notification at most for all rows. A row goes into it when it needs the user, or when its session sent a message that they did not see:
 
 - at the earliest one minute after the event, and
 - when the user is away: the Mac had no input for `awayAfterMs`, or it is locked or asleep, or the relay got no `presence` for 2 minutes. A Mac that never sent a `presence` counts as away.
 
-A row leaves the notification when the user sees it on the Mac (`seen`), opens it on a phone (`open`, or a `read` up to its last message), answers it, or mutes it, and when the row no longer needs him.
+A row leaves the notification when the user sees it on the Mac (`seen`), opens it on a phone (`open`, or a `read` up to its last message), answers it, or mutes it, and when the row no longer needs them.
 
 There are three pushes for it. The first two have the same `apns-collapse-id`, so each one takes the place of the last one:
 
