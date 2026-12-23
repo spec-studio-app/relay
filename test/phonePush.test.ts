@@ -1,145 +1,14 @@
-// The notifications of the iPhones (R7, R8, R11.S2), with a clock of the test
-// and a local HTTP/2 server in place of Apple's.
+// The notifications of the iPhones (R7, R8, R11.S2 of the iPhone app). The rule
+// of the user's presence is in phoneAway.test.ts.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createPublicKey, generateKeyPairSync, verify } from "node:crypto";
-import { createServer, type Http2Server } from "node:http2";
-import type { AddressInfo } from "node:net";
-import { ApnsClient } from "../src/phone/apns.js";
-import type { Clock } from "../src/phone/push.js";
-import { specAddress } from "../src/store/address.js";
+import { createPublicKey, verify } from "node:crypto";
 import { AGENT_SECRET, sleep } from "./helpers.js";
-import { eventually, harness, skipWithoutBundled, type Harness } from "./storeHarness.js";
-import { bearer, connectPhone, fixture, pairPhone, type FakePhone } from "./phoneClient.js";
+import { bearer, fixture } from "./phoneClient.js";
+import { START, key, keyPair, show, spec, working, world, yours } from "./pushWorld.js";
+import { eventually, skipWithoutBundled } from "./storeHarness.js";
 
 const skip = skipWithoutBundled();
-const REPO = "/Users/me/code/app";
-const START = Date.parse("2026-12-20T12:00:00Z");
-const keyPair = generateKeyPairSync("ec", { namedCurve: "P-256" });
-const pem = keyPair.privateKey.export({ type: "pkcs8", format: "pem" }) as string;
-const settings = { key: pem, keyId: "KEYID12345", teamId: "TEAMID1234", topic: "io.loomis.specstudio" };
-
-const spec = (slug: string) => specAddress(REPO, slug);
-const key = (slug: string) => `spec:${spec(slug).repoKey}:${slug}`;
-const show = (slug: string, over = {}) => ({ slug, title: `PRIVATE-TITLE ${slug}`, stage: "build", status: "working", createdAt: "2026-12-01T00:00:00Z", ...over });
-const working = { turn: "working", needsYou: false };
-const yours = { turn: "yours", needsYou: true };
-
-class TestClock implements Clock {
-  time = START;
-  private readonly timers = new Map<number, { at: number; fn: () => void }>();
-  private next = 1;
-  now = () => this.time;
-  setTimeout(fn: () => void, ms: number): number {
-    this.timers.set(this.next, { at: this.time + ms, fn });
-    return this.next++;
-  }
-  clearTimeout(id: unknown): void {
-    this.timers.delete(id as number);
-  }
-  advance(ms: number): void {
-    this.time += ms;
-    for (const [id, timer] of [...this.timers]) {
-      if (timer.at > this.time) continue;
-      this.timers.delete(id);
-      timer.fn();
-    }
-  }
-}
-
-interface Push {
-  host: string;
-  path: string;
-  headers: Record<string, unknown>;
-  body: any;
-}
-
-/** Apple's two hosts: they keep each request, and answer with `answer`. */
-async function fakeApple() {
-  const pushes: Push[] = [];
-  const state = { answer: (_push: Push): { status: number; reason?: string } => ({ status: 200 }) };
-  const servers: Http2Server[] = [];
-  const open = async (host: string) => {
-    const server = createServer((req, res) => {
-      let text = "";
-      req.on("data", (chunk) => (text += chunk));
-      req.on("end", () => {
-        const push = { host, path: req.url, headers: { ...req.headers }, body: JSON.parse(text) };
-        pushes.push(push);
-        const { status, reason } = state.answer(push);
-        res.writeHead(status).end(reason ? JSON.stringify({ reason }) : "");
-      });
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    servers.push(server);
-    return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  };
-  const hosts = { development: await open("development"), production: await open("production") };
-  return { pushes, state, hosts, close: () => servers.forEach((s) => s.close()) };
-}
-
-type Relay = Awaited<ReturnType<Harness["relay"]>>;
-interface World {
-  h: Harness;
-  t: Relay;
-  clock: TestClock;
-  apple: Awaited<ReturnType<typeof fakeApple>>;
-  /** Stop the relay and start it again on the same store. */
-  restart(): Promise<void>;
-  /** Pair a phone, connect it, and give a device token. */
-  phone(token: string, environment?: string): Promise<{ phone: FakePhone; secret: string; phoneId: string }>;
-  turn(slug: string, turn: object, over?: object): Promise<void>;
-  say(slug: string, line: number, text: string, at?: number): Promise<void>;
-  /** Wait for this many pushes, and then see that no more come. */
-  count(n: number): Promise<Push[]>;
-}
-
-async function world(fn: (w: World) => Promise<void>): Promise<void> {
-  const h = await harness(null, { graceMs: 60_000 });
-  const apple = await fakeApple();
-  const clock = new TestClock();
-  const open = () => h.relay({ pushes: { apns: new ApnsClient({ settings, hosts: apple.hosts, now: clock.now, retryMs: 1 }), pushClock: clock } });
-  const w: World = {
-    h,
-    t: await open(),
-    clock,
-    apple,
-    async restart() {
-      await w.t.close();
-      w.t = await open();
-    },
-    async phone(token, environment = "development") {
-      const { secret, phoneId } = await pairPhone(w.t.base);
-      const phone = await connectPhone(w.t.base, secret);
-      assert.equal((await phone.next("welcome")).pushes, true);
-      phone.send({ type: "push-token", token, environment });
-      await eventually(async () => (await h.store.phones.phone(phoneId))?.push);
-      return { phone, secret, phoneId };
-    },
-    async turn(slug, turn, over = {}) {
-      await h.mirror.refresh(spec(slug), { state: show(slug, over), turn: turn as never });
-      const needs = (turn as { needsYou: boolean }).needsYou;
-      await eventually(async () => key(slug) in ((await h.store.phones.pushes())?.needs ?? {}) === needs);
-    },
-    async say(slug, line, text, at = clock.time) {
-      await h.mirror.sync(spec(slug), { lines: [{ line, event: { kind: "message", id: `${slug}-${line}`, text, t: new Date(at).toISOString() } }], state: show(slug), turn: null });
-    },
-    async count(n) {
-      await eventually(async () => apple.pushes.length >= n);
-      await sleep(150);
-      assert.equal(apple.pushes.length, n);
-      return apple.pushes;
-    },
-  };
-  try {
-    await h.mirror.sync(spec("s"), { lines: [{ line: 1, event: { kind: "status" } }], first: true, state: show("s"), turn: working });
-    await fn(w);
-  } finally {
-    await w.t.close();
-    apple.close();
-    await h.close();
-  }
-}
 
 test("R7.S1, R7.S4: one push after 60 seconds, with no content; the app gets the title and the note with its ID", { skip }, async () => {
   await world(async (w) => {
@@ -193,30 +62,35 @@ test("R7.S2: the need ends after 50 seconds: no push; a new need starts a new mi
   });
 });
 
-test("R7.S3: a message goes at once, and the need of the same event gives no second push; a message of the user gives none", { skip }, async () => {
+test("a message with no Mac that reports goes after a minute, and the need of the same event gives no second push; a message of the user gives none", { skip }, async () => {
   await world(async (w) => {
     const { secret } = await w.phone("aa".repeat(32));
     await w.say("s", 2, `PRIVATE ${"word ".repeat(100)}`);
+    w.clock.advance(59_000);
+    await w.count(0);
+    w.clock.advance(1_000);
     const [push] = await w.count(1);
     assert.deepEqual([push.body.kind, push.body.aps.alert.body], ["message", "A session sent a message."]);
-    const notice = await (await fetch(`${w.t.base}/phone/notice/${push.body.id}`, { headers: bearer(secret) })).json();
+    const notice = await w.text(push, secret);
     assert.deepEqual([notice.kind, notice.title], ["message", "PRIVATE-TITLE s"]);
     assert.ok(notice.body.startsWith("PRIVATE word") && notice.body.length <= 201);
     w.clock.advance(30_000);
     await w.turn("s", yours);
     w.clock.advance(60_000);
     await w.count(1);
-    // The next need is another event.
+    // The user answers. The next need is another event.
+    await w.h.mirror.sync(spec("s"), { lines: [{ line: 3, event: { kind: "message", id: "u", from: "user", text: "Mine", t: new Date(w.clock.time).toISOString() } }] });
     await w.turn("s", working);
+    const cleared = (await w.all(2))[1];
+    assert.equal(cleared.body.kind, "clear");
     w.clock.advance(5 * 60_000);
     await w.turn("s", yours);
     w.clock.advance(60_000);
     await w.count(2);
-    await w.h.mirror.sync(spec("s"), { lines: [{ line: 3, event: { kind: "message", id: "u", from: "user", text: "Mine", t: new Date(w.clock.time).toISOString() } }] });
     await w.h.mirror.send(spec("s"), { text: "From Claude AI" });
-    await w.count(2);
     // A spec that comes to the relay with old messages gives no push for them.
     await w.h.mirror.sync(spec("old"), { lines: [{ line: 1, event: { kind: "message", id: "o", text: "Old", t: "2026-12-01T00:00:00Z" } }], first: true, state: show("old"), turn: working });
+    w.clock.advance(120_000);
     await w.count(2);
   });
 });
@@ -229,6 +103,7 @@ test("R7.S5: the kind and the mute hold for one phone of two; a chat has its own
     b.phone.send({ type: "mute", thread: key("s"), on: true });
     await eventually(async () => (await w.h.store.phones.phone(a.phoneId))?.settings.messages === false && (await w.h.store.phones.phone(b.phoneId))?.mutes.length);
     await w.say("s", 2, "Hello");
+    w.clock.advance(60_000);
     await w.count(0);
     await w.turn("s", yours);
     w.clock.advance(60_000);
@@ -295,6 +170,7 @@ test("a spec folder that comes back gives no second push, also after a restart; 
   await world(async (w) => {
     await w.phone("aa".repeat(32));
     await w.say("s", 2, "Hello");
+    w.clock.advance(60_000);
     await w.count(1);
     w.clock.advance(5 * 60_000);
     await w.turn("s", yours);
@@ -369,6 +245,7 @@ test("R1.S3: a removed phone gets no push; a phone that pairs again gets each pu
     const again = await w.phone("aa".repeat(32));
     await eventually(async () => (await w.h.store.phones.phone(old.phoneId))?.push === null);
     await w.say("s", 2, "One");
+    w.clock.advance(60_000);
     await w.count(1);
     await w.turn("s", working);
     w.clock.advance(5 * 60_000);
@@ -377,6 +254,7 @@ test("R1.S3: a removed phone gets no push; a phone that pairs again gets each pu
     await again.phone.next("unpaired");
     w.clock.advance(60_000);
     await w.say("s", 3, "Two");
+    w.clock.advance(60_000);
     await w.count(1);
   });
 });
