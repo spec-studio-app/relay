@@ -193,6 +193,35 @@ test("R7.S2: the need ends after 50 seconds: no push; a new need starts a new mi
   });
 });
 
+test("phone-row-actions R5.S2, R5.S4, R5.S5: a row that the user put away in its minute, and a last message of a paused spec, give no push; a new need does", { skip }, async () => {
+  await world(async (w) => {
+    const { phone } = await w.phone("aa".repeat(32));
+    const pause = { paused: { at: "2026-12-20T12:00:30Z" } };
+    const paused = { turn: "paused", needsYou: false, actions: ["resume"] };
+    await w.turn("s", yours);
+    w.clock.advance(30_000);
+    await w.turn("s", paused, pause);
+    w.clock.advance(60_000);
+    // The turn that ran at the pause ends with a message: the thread has it.
+    phone.send({ type: "open", thread: key("s") });
+    await phone.next("thread");
+    await w.h.mirror.sync(spec("s"), { lines: [{ line: 2, event: { kind: "message", id: "last", text: "The last words", t: new Date(w.clock.time).toISOString() } }], state: show("s", pause), turn: paused });
+    assert.equal((await phone.next("message")).message.text, "The last words");
+    w.clock.advance(10 * 60_000);
+    await w.count(0);
+    // A nap in the minute: also quiet. Then the row wakes and needs the user again.
+    await w.turn("s", yours);
+    w.clock.advance(30_000);
+    await w.turn("s", { turn: "asleep", needsYou: false });
+    w.clock.advance(60_000);
+    await w.count(0);
+    await w.turn("s", working);
+    await w.turn("s", yours);
+    w.clock.advance(60_000);
+    await w.count(1);
+  });
+});
+
 test("R7.S3: a message goes at once, and the need of the same event gives no second push; a message of the user gives none", { skip }, async () => {
   await world(async (w) => {
     const { secret } = await w.phone("aa".repeat(32));

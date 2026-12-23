@@ -24,7 +24,11 @@
       "line": "Review the concept.",
       "since": "2026-12-20T19:41:00Z",
       "unread": 1,
-      "critter": "newsletter"
+      "critter": "newsletter",
+      "actions": [
+        "nap",
+        "pause"
+      ]
     },
     {
       "thread": "chat:chat-dc33",
@@ -44,7 +48,11 @@
       "line": "Claude is working",
       "since": "2026-12-20T21:38:00Z",
       "unread": 0,
-      "critter": "chat-dc33"
+      "critter": "chat-dc33",
+      "actions": [
+        "nap",
+        "archive"
+      ]
     }
   ]
 }

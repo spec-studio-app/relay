@@ -9,6 +9,7 @@ import {
   SCOPE_BENCH_GONE_TEXT,
   effectiveTurn,
   isPaused,
+  pauseOf,
   lastStatus,
   mirrorFields,
   questionText,
@@ -144,13 +145,15 @@ export interface Area {
 export const AREA_COLORS: ReadonlySet<string> = new Set(["blue", "purple", "green", "orange", "red", "yellow", "brown", "graphite"]);
 
 export type Group = "needsYou" | "working" | "idle" | "napping";
+/** The groups of the rows that the user put away. Only a phone that knows the actions gets them. */
+export type Place = "paused" | "archived";
 
 export interface Row {
   thread: string;
   kind: "spec" | "chat";
   slug: string | null;
   title: string;
-  group: Group;
+  group: Group | Place;
   repos: Array<{ name: string; color: string | null }>;
   stage: string | null;
   status: string | null;
@@ -159,6 +162,7 @@ export interface Row {
   since: string | null;
   unread: number;
   critter: string;
+  actions?: string[];
 }
 
 /** What the relay keeps in memory of a spec or a chat, to make its row for each phone. */
@@ -178,6 +182,10 @@ export interface Facts {
   question: OpenQuestion | null;
   /** The inbox does not show it: paused, shipped, or a chat that left the Mac. */
   hidden: boolean;
+  /** The group of a hidden row that a phone with the actions still lists. Such a row is quiet: no push, no count. */
+  place: Place | null;
+  /** What the user can do with the row, from the Mac. Null from an older app. */
+  actions: string[] | null;
   shipped: boolean;
 }
 
@@ -195,6 +203,7 @@ export function specFacts(s: SpecWorkflowState): Facts {
   const ref: ThreadRef = { kind: "spec", repoKey: s.spec.repoKey, slug: s.spec.slug };
   const fields = mirrorFields(s.state);
   const shipped = fields.stage === "merged";
+  const pause = pauseOf(s.state);
   return {
     thread: threadKey(ref),
     ref,
@@ -202,13 +211,15 @@ export function specFacts(s: SpecWorkflowState): Facts {
     repos: s.spec.repo ? [s.spec.repo] : [],
     stage: fields.stage || null,
     status: fields.status || null,
-    note: fields.note || null,
+    note: (pause ? pause.note : fields.note) || null,
     critter: s.spec.slug,
     turn: effectiveTurn(s.turn, s.state),
-    since: s.turn?.since ?? s.turnAt ?? lastStatus(s)?.at ?? null,
+    since: pause?.at ?? s.turn?.since ?? s.turnAt ?? lastStatus(s)?.at ?? null,
     wait: waitOf(s.turn),
     question: s.turn?.question ?? null,
     hidden: shipped || isPaused(s.state) || s.dropped === true,
+    place: pause && !shipped && s.dropped !== true ? "paused" : null,
+    actions: s.turn?.actions ?? null,
     shipped,
   };
 }
@@ -219,6 +230,7 @@ const LEFT_THE_MAC: ReadonlySet<string> = new Set([SCOPE_BENCH_GONE_TEXT, BENCH_
 export function chatFacts(s: BenchState): Facts | null {
   if (s.scope?.kind !== "chat") return null;
   const ref: ThreadRef = { kind: "chat", repoKey: s.bench.repoKey };
+  const gone = s.reason !== null && LEFT_THE_MAC.has(s.reason);
   return {
     thread: threadKey(ref),
     ref,
@@ -233,7 +245,9 @@ export function chatFacts(s: BenchState): Facts | null {
     since: s.turn?.since ?? s.turnAt ?? null,
     wait: waitOf(s.turn),
     question: s.turn?.question ?? null,
-    hidden: s.reason !== null && LEFT_THE_MAC.has(s.reason),
+    hidden: gone || s.scope.archived === true,
+    place: s.scope.archived && !gone ? "archived" : null,
+    actions: s.turn?.actions ?? null,
     shipped: false,
   };
 }
@@ -268,6 +282,8 @@ function headline(f: Facts): string {
 
 /** The line of a row: a permission first, then the spec's note, then the turn. */
 export function lineOf(f: Facts): string {
+  if (f.place === "paused") return f.note ? `Paused: ${f.note}` : "Paused";
+  if (f.place === "archived") return "Archived";
   if (f.wait === "permission") return headline(f);
   return f.note ?? headline(f);
 }
@@ -290,13 +306,14 @@ function colorOf(repo: string, areas: Area[]): string | null {
   return areas.find((a) => a.repos.some((path) => lastPart(path) === repo))?.color ?? null;
 }
 
-export function rowOf(f: Facts, areas: Area[], unread: number): Row {
+/** `actions`: the phone knows the actions, so the row has them. */
+export function rowOf(f: Facts, areas: Area[], unread: number, actions = false): Row {
   return {
     thread: f.thread,
     kind: f.ref.kind,
     slug: f.ref.kind === "spec" ? f.ref.slug : null,
     title: f.title,
-    group: groupOf(f.turn),
+    group: f.place ?? groupOf(f.turn),
     repos: f.repos.map((repo) => ({ name: lastPart(repo), color: colorOf(repo, areas) })),
     stage: f.stage,
     status: f.status,
@@ -305,10 +322,11 @@ export function rowOf(f: Facts, areas: Area[], unread: number): Row {
     since: f.since,
     unread,
     critter: f.critter,
+    ...(actions && f.actions ? { actions: f.actions } : {}),
   };
 }
 
-const GROUPS: Group[] = ["needsYou", "working", "idle", "napping"];
+const GROUPS: Array<Group | Place> = ["needsYou", "working", "idle", "napping", "paused", "archived"];
 
 /** The order of the inbox: the groups of the Mac. "Needs you" has the oldest first, each other group the newest first. */
 export function sortRows(rows: Row[]): Row[] {

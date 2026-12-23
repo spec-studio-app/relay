@@ -1,5 +1,5 @@
 {
   "secret": "example-secret",
   "phoneId": "3d0d5a0e-5f5c-4b1c-8a57-0d6f1f4a2b10",
-  "relayVersion": "0.11.0"
+  "relayVersion": "0.12.0"
 }

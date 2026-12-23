@@ -1,0 +1,7 @@
+{
+  "type": "action",
+  "id": "0c9a4c1e-6a55-4f0b-8a3e-7f6d2f0b9d11",
+  "thread": "spec:1a2b3c4d5e6f:newsletter",
+  "action": "pause",
+  "note": "Waits for the domain"
+}

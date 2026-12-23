@@ -4,5 +4,8 @@
     1
   ],
   "appVersion": "1.0",
-  "name": "iPhone"
+  "name": "iPhone",
+  "features": [
+    "actions"
+  ]
 }

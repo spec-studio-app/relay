@@ -158,6 +158,10 @@ export interface CallResult {
   text: string;
   /** True when the call did not reach the Mac because it is offline. */
   offline?: boolean;
+  /** True when the text is the answer of the Mac. Missing: no answer came. */
+  answered?: boolean;
+  /** The Mac's code for the reason, for a program (row_action). */
+  code?: string;
 }
 
 export interface AgentHubOptions {
@@ -551,7 +555,12 @@ export class AgentHub {
     }
     this.pending.delete(m.id);
     clearTimeout(call.timer);
-    call.resolve({ ok: m.ok === true, text: typeof m.text === "string" ? m.text : "" });
+    call.resolve({
+      ok: m.ok === true,
+      text: typeof m.text === "string" ? m.text : "",
+      answered: true,
+      ...(typeof m.code === "string" ? { code: m.code.slice(0, 40) } : {}),
+    });
   }
 
   /** Close the agent connection that uses this secret hash (after an unpair). */
@@ -630,7 +639,7 @@ export class AgentHub {
       relayVersion: this.options.relayVersion ?? RELAY_VERSION,
       wires: [...SUPPORTED_WIRES],
       ...(backend.benches ? { benches: true, scopeBenches: true, chats: true } : {}),
-      ...(backend.areas ? { phones: true } : {}),
+      ...(backend.areas ? { phones: true, phoneActions: true } : {}),
       ...(this.storeOf(backend) ? { store: this.storeOf(backend) } : {}),
     });
     const repos = Array.isArray(m.repos) ? m.repos.filter((r): r is string => typeof r === "string") : [];
@@ -1243,17 +1252,17 @@ export class AgentHub {
   }
 
   /** Send one tool call to the agent and wait for its result. Never rejects. */
-  async call(tool: string, args: Record<string, unknown>): Promise<CallResult> {
+  async call(tool: string, args: Record<string, unknown>, timeoutMs = this.options.callTimeoutMs): Promise<CallResult> {
     const ws = await this.liveSocket();
     if (!ws) return { ok: false, text: this.offlineText(), offline: true };
 
     const id = randomUUID();
     return new Promise<CallResult>((resolve) => {
-      const seconds = this.options.callTimeoutMs / 1000;
+      const seconds = timeoutMs / 1000;
       const timer = setTimeout(() => {
         this.pending.delete(id);
         resolve({ ok: false, text: `The Mac did not answer in time (${seconds} seconds).` });
-      }, this.options.callTimeoutMs);
+      }, timeoutMs);
       this.pending.set(id, { socket: ws, resolve, timer });
 
       ws.send(JSON.stringify({ type: "call", id, tool, arguments: args }), (error) => {
@@ -1342,7 +1351,7 @@ export function parseBenchReports(value: unknown): BenchReport[] | null {
       const touched = Array.isArray(item.touched)
         ? item.touched.filter((t): t is string => typeof t === "string" && t.length > 0).slice(0, 200).map((t) => cutName(t, MAX_BENCH_NAME))
         : undefined;
-      out.push({ repoKey: bench.repoKey, scope: { name, kind, reach: reachCount, ...(touched ? { touched } : {}) }, open: item.open, turn: parseTurn(item.turn), canMessage: item.canMessage, reason });
+      out.push({ repoKey: bench.repoKey, scope: { name, kind, reach: reachCount, ...(touched ? { touched } : {}), ...(item.archived === true ? { archived: true } : {}) }, open: item.open, turn: parseTurn(item.turn), canMessage: item.canMessage, reason });
       continue;
     }
     if (!bench.repo) return null;
@@ -1409,8 +1418,12 @@ export function parseTurn(value: unknown): Turn | null {
     ...(value.wait === "question" || value.wait === "permission" ? { wait: value.wait } : {}),
     ...(question ? { question } : {}),
     ...(typeof value.since === "string" && value.since.length <= 40 && !Number.isNaN(Date.parse(value.since)) ? { since: value.since } : {}),
+    ...(Array.isArray(value.actions) ? { actions: value.actions.filter((a): a is string => typeof a === "string" && /^[a-z-]{1,40}$/.test(a)).slice(0, MAX_ACTIONS) } : {}),
   };
 }
+
+/** The most actions of one row. The phone leaves out an action that it does not know. */
+const MAX_ACTIONS = 10;
 
 /** The most parts of a question, the most options of a part, and the longest text of each. */
 const MAX_QUESTIONS = 10;

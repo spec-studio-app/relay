@@ -175,14 +175,20 @@ export class Board {
     return entry !== null && !entry.facts.hidden && !this.isArchived(entry.facts);
   }
 
-  /** The row for this phone, or null when the inbox does not show it. */
-  row(thread: string, phone: PhoneState): Row | null {
+  /**
+   * The row for this phone, or null when the inbox does not show it.
+   * `actions`: the app knows the actions of a row, so it also lists the
+   * paused specs and the archived chats, which stay quiet (isShown).
+   */
+  row(thread: string, phone: PhoneState, actions = false): Row | null {
     const entry = this.get(thread);
-    return this.isShown(entry) ? rowOf(entry.facts, this.areas, unreadOf(phone, thread, entry.info)) : null;
+    if (!entry) return null;
+    const putAway = actions && entry.facts.place !== null && !this.isArchived(entry.facts);
+    return putAway || this.isShown(entry) ? rowOf(entry.facts, this.areas, unreadOf(phone, thread, entry.info), actions) : null;
   }
 
   /** The inbox of this phone, in its order. */
-  rows(phone: PhoneState): Row[] {
-    return sortRows(this.threads().flatMap((thread) => this.row(thread, phone) ?? []));
+  rows(phone: PhoneState, actions = false): Row[] {
+    return sortRows(this.threads().flatMap((thread) => this.row(thread, phone, actions) ?? []));
   }
 }
