@@ -138,13 +138,16 @@ test("R2.S3, R6.S2: the Mac's reason and its code reach the phone", { skip }, as
     agent.answer = () => ({ ok: false, code: "offline", text: "The spec shipped." });
     phone.send(act("s", "pause"));
     assert.deepEqual(await phone.next("action-result"), { type: "action-result", id: "id-pause", ok: false, code: "refused", text: "The spec shipped." });
+    agent.answer = () => ({ ok: false, code: "no-answer", text: "Spec Studio did not answer." });
+    phone.send(act("s", "pause"));
+    assert.equal((await phone.next("action-result")).code, "no-answer");
     phone.send({ ...act("s", "nap"), thread: key("none") });
     assert.equal((await phone.next("action-result")).code, "refused");
     phone.send(act("s", "pause", { note: "x".repeat(2001) }));
     assert.equal((await phone.next("action-result")).code, "refused");
     phone.send(act("s", "Nap now"));
     assert.equal((await phone.next("error")).frame, "action");
-    assert.equal(agent.received.length, 3);
+    assert.equal(agent.received.length, 4);
   });
 });
 

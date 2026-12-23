@@ -453,7 +453,9 @@ export class PhoneHub {
       this.o.actionTimeoutMs ?? ACTION_TIMEOUT_MS,
     );
     if (result.ok) return answer({ ok: true });
-    const code = result.offline ? "offline" : !result.answered ? "no-answer" : result.code === "works" ? "works" : "refused";
+    // The agent answers for the app: "no-answer" is an app that did not answer it.
+    const known = result.code === "works" || result.code === "no-answer" ? result.code : "refused";
+    const code = result.offline ? "offline" : result.answered ? known : "no-answer";
     answer({ ok: false, code, text: result.text });
   }
 

@@ -104,7 +104,7 @@ The welcome also has `"phoneActions": true` (relay 0.12.0). Only then the agent 
 - In each `turn`: `actions: [string]`, the actions of the row now.
 - In a chat entry of the bench reports: `archived: true` for an archived chat.
 
-An action comes to the agent as `{"type":"call","id","tool":"row_action","arguments":{"action","spec":<spec address> or "chat":"<benchKey>","note"?,"confirmed"?}}`. The agent answers `{"type":"result","id","ok","text","code"?}`, with `code: "works"` when the user must confirm the Nap. `row_action` is not a tool of the MCP server.
+An action comes to the agent as `{"type":"call","id","tool":"row_action","arguments":{"action","spec":<spec address> or "chat":"<benchKey>","note"?,"confirmed"?}}`. The agent answers `{"type":"result","id","ok","text","code"?}`, with `code: "works"` when the user must confirm the Nap, and `code: "no-answer"` when the app did not answer the agent. `row_action` is not a tool of the MCP server.
 
 A message from a phone comes to the agent as a normal `message` or `bench-message` with `from: "coordinator"`, plus `via: "iphone"` and, for an answer, `answers: <question id>` and `answersText: <the text of that question>`. An agent that does not know these fields treats it as a message from Claude AI. Only the phone hub sets them.
 
