@@ -101,6 +101,14 @@
 // sends "wait", "question" and "since" in each turn, and
 //   agent -> relay: {"type":"areas","areas":[{"name","color","repos":["<path>",...]}]}
 //     after the welcome and at each change. No answer, or an "error" frame.
+// The presence of the user at the Mac (docs/phone-wire.md; the wire version
+// stays 3). The welcome says "presence": true when the relay has a phone
+// store. Only then the agent sends
+//   agent -> relay: {"type":"presence","idleMs":<n>,"locked":false,"asleep":false,"awayAfterMs":<n>}
+//     after the welcome, at each change, and at least every 30 seconds.
+//   agent -> relay: {"type":"seen","spec":{"repoKey","slug"},"at":"<time of the Mac>"}
+//     or with "bench":{"repoKey"} for a chat: the user looked at the row.
+//     No answer for the two, or an "error" frame.
 // A message that the user wrote on the iPhone is a normal message (or
 // bench-message) from "coordinator", with "via":"iphone" and, for an answer to
 // a question, "answers":"<question ID>" and "answersText":"<its text>".
@@ -112,7 +120,8 @@ import type { Logger } from "./log.js";
 import type { AgentBackend } from "./backend.js";
 import { INCOMPATIBLE_CLOSE_CODE, MIN_APP_VERSION_FOR_WIRE, RELAY_VERSION, SUPPORTED_WIRES, WIRE_VERSION } from "./version.js";
 import type { BenchAddress, BenchMessage, BenchReport, Message, OpenQuestion, SpecAddress, Turn } from "./rules/types.js";
-import { AREA_COLORS, type Area } from "./rules/phoneRules.js";
+import { AREA_COLORS, parseThread, threadKey, type Area } from "./rules/phoneRules.js";
+import { parsePresence, type PresenceReport } from "./rules/pushRules.js";
 import { BENCH_ARCHIVED_TEXT, BENCH_GONE_TEXT, SCOPE_BENCH_GONE_TEXT } from "./rules/types.js";
 import { repoKeyOf, scopeKindOf } from "./store/address.js";
 import { StoreUnavailableError } from "./store/errors.js";
@@ -266,6 +275,10 @@ export interface AgentListener {
   mac(online: boolean): void;
   /** The relay kept a new list of archived repos. */
   archived(repos: string[]): void;
+  /** The Mac reported if the user is there. */
+  presence?(report: PresenceReport): void;
+  /** The user looked at the thread on the Mac, at this time of the Mac's clock. */
+  seen?(thread: string, at: number): void;
 }
 
 export class AgentHub {
@@ -526,6 +539,10 @@ export class AgentHub {
       this.areasFrame(ws, m);
       return;
     }
+    if (m.type === "presence" || m.type === "seen") {
+      this.presenceFrame(ws, m.type, m);
+      return;
+    }
     if (m.type === "bench-delivered") {
       this.benchDelivered(ws, m);
       return;
@@ -639,7 +656,7 @@ export class AgentHub {
       relayVersion: this.options.relayVersion ?? RELAY_VERSION,
       wires: [...SUPPORTED_WIRES],
       ...(backend.benches ? { benches: true, scopeBenches: true, chats: true } : {}),
-      ...(backend.areas ? { phones: true, phoneActions: true } : {}),
+      ...(backend.areas ? { phones: true, phoneActions: true, presence: true } : {}),
       ...(this.storeOf(backend) ? { store: this.storeOf(backend) } : {}),
     });
     const repos = Array.isArray(m.repos) ? m.repos.filter((r): r is string => typeof r === "string") : [];
@@ -801,6 +818,23 @@ export class AgentHub {
         this.options.log({ event: "archived_repos_failed" });
       }
     });
+  }
+
+  /** The agent's presence and seen frames: the notifications of the iPhones follow them. */
+  private presenceFrame(ws: WebSocket, type: "presence" | "seen", m: Record<string, unknown>): void {
+    const refused = this.notWelcomed(ws) ?? (!this.options.backend?.areas ? "The relay has no phone hub." : null);
+    if (refused !== null) return this.refuse(ws, type, refused);
+    if (type === "presence") {
+      const report = parsePresence(m);
+      if (!report) return this.refuse(ws, type, "The presence frame is not valid.");
+      for (const listener of this.agentListeners) listener.presence?.(report);
+      return;
+    }
+    const spec = parseSpec(m.spec);
+    const thread = spec ? threadKey({ kind: "spec", repoKey: spec.repoKey, slug: spec.slug }) : `chat:${parseBench(m.bench)?.repoKey ?? ""}`;
+    const at = typeof m.at === "string" ? Date.parse(m.at) : NaN;
+    if (!parseThread(thread) || !Number.isFinite(at)) return this.refuse(ws, type, "The seen frame is not valid.");
+    for (const listener of this.agentListeners) listener.seen?.(thread, at);
   }
 
   /** The agent's areas frame: keep the areas, for the colors on the iPhone. The writes apply in frame order. */

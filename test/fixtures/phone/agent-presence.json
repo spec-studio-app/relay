@@ -1,0 +1,7 @@
+{
+  "type": "presence",
+  "idleMs": 4000,
+  "locked": false,
+  "asleep": false,
+  "awayAfterMs": 300000
+}

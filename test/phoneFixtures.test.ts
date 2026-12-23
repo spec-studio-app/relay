@@ -7,6 +7,7 @@ import { readdirSync } from "node:fs";
 import { AGENT_SECRET, connectAgent } from "./helpers.js";
 import { eventually, harness, skipWithoutBundled } from "./storeHarness.js";
 import { bearer, connectPhone, fixture, newCode, pairWith, type Frame } from "./phoneClient.js";
+import { clearPayload } from "../src/phone/push.js";
 
 const skip = skipWithoutBundled();
 
@@ -33,6 +34,8 @@ test("each fixture is a frame that the relay accepts or sends", { skip }, async 
     const agent = await connectAgent(t.base, AGENT_SECRET, { type: "hello", version: 3, wires: [3], agentVersion: "0.19.0", repos: [repo] });
     assert.equal((await agent.next("welcome")).phones, true);
     agent.send(areas);
+    agent.send(f("agent-presence"));
+    agent.send(f("agent-seen"));
     const code = await newCode(t.base);
     assert.deepEqual(Object.keys(code).sort(), Object.keys(f("http-code")).sort());
     const paired = await (await pairWith(t.base, code.code, "iPhone")).json();
@@ -113,6 +116,7 @@ test("each fixture is a frame that the relay accepts or sends", { skip }, async 
     assert.deepEqual(await phone.next("push-tested"), f("push-tested"));
     assert.deepEqual(Object.keys(pushed[0]), Object.keys(f("push-payload")));
     assert.deepEqual(Object.keys(pushed[0].aps), Object.keys(f("push-payload").aps));
+    assert.deepEqual(clearPayload("n-1"), f("push-clear"));
     const notice = await (await fetch(`${t.base}/phone/notice/${pushed[0].id}`, { headers: bearer(paired.secret) })).json();
     assert.deepEqual(Object.keys(notice).sort(), Object.keys(f("http-notice")).sort());
 
