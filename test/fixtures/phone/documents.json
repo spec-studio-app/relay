@@ -1,0 +1,30 @@
+{
+  "type": "documents",
+  "thread": "spec:1a2b3c4d5e6f:newsletter",
+  "documents": [
+    {
+      "path": "spec.md",
+      "contentType": "text/markdown",
+      "size": 5120,
+      "sha256": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "modifiedAt": "2026-12-20T19:30:00Z",
+      "objectKey": "prod/1a2b3c4d5e6f/newsletter/_docs/c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1-spec.md"
+    },
+    {
+      "path": "design/scene-1.png",
+      "contentType": "image/png",
+      "size": 48211,
+      "sha256": "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+      "modifiedAt": "2026-12-20T19:35:00Z",
+      "objectKey": "prod/1a2b3c4d5e6f/newsletter/_docs/d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2-scene-1.png"
+    },
+    {
+      "path": "design/walkthrough.gif",
+      "contentType": "image/gif",
+      "size": 20971520,
+      "sha256": "e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3",
+      "modifiedAt": "2026-12-20T19:36:00Z",
+      "error": "too-large"
+    }
+  ]
+}

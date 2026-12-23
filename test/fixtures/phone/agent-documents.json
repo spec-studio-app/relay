@@ -1,0 +1,31 @@
+{
+  "type": "documents",
+  "id": "docs-1",
+  "spec": {
+    "repoKey": "1a2b3c4d5e6f",
+    "slug": "newsletter"
+  },
+  "documents": [
+    {
+      "path": "spec.md",
+      "contentType": "text/markdown",
+      "size": 5120,
+      "sha256": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "modifiedAt": "2026-12-20T19:30:00Z"
+    },
+    {
+      "path": "design/scene-1.png",
+      "contentType": "image/png",
+      "size": 48211,
+      "sha256": "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+      "modifiedAt": "2026-12-20T19:35:00Z"
+    },
+    {
+      "path": "design/walkthrough.gif",
+      "contentType": "image/gif",
+      "size": 20971520,
+      "sha256": "e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3",
+      "modifiedAt": "2026-12-20T19:36:00Z"
+    }
+  ]
+}

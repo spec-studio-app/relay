@@ -12,6 +12,7 @@ import { AgentHub, failureReason } from "../agent.js";
 import { NO_BUCKET_TEXT, limitText, safeFilename, type AttachmentOwner, type Attachments } from "../attachments.js";
 import type { Logger } from "../log.js";
 import { MAX_MUTES, parseThread, readUpTo, type PhoneState, type ThreadRef } from "../rules/phoneRules.js";
+import type { SpecDocument } from "../rules/documentRules.js";
 import type { ThreadMessage } from "../rules/threadRules.js";
 import { FINISHED_TEXT } from "../rules/specRules.js";
 import { SendRefused } from "../rules/inboxRules.js";
@@ -75,9 +76,11 @@ interface Session {
   rows: Map<string, string>;
   /**
    * The thread on the screen. `sent`: the thread frame went out. `wait`: the
-   * wait that went out last. `gone`: the spec left the relay after that.
+   * wait that went out last. `details`: the PRs and the references that went
+   * out last. `documents`: the list of a spec, null for a chat. `gone`: the
+   * spec left the relay after that.
    */
-  open: { thread: string; sent: boolean; wait: string; gone?: boolean } | null;
+  open: { thread: string; sent: boolean; wait: string; details: string; documents: SpecDocument[] | null; gone?: boolean } | null;
   /** The frames of one phone apply in order. */
   chain: Promise<void>;
 }
@@ -91,6 +94,7 @@ export class PhoneHub {
     o.board.listen({
       thread: (change) => this.threadChanged(change),
       all: () => this.allRows(),
+      documents: (thread, documents) => this.documentsChanged(thread, documents),
       phoneGone: (id) => this.unpaired(id),
     });
     o.agent.listen({
@@ -317,6 +321,7 @@ export class PhoneHub {
       pushes: this.o.pushes.enabled,
       attachments: this.o.attachments.enabled,
       attachmentMaxBytes: this.o.attachments.maxBytes,
+      documents: true,
       settings: phone.settings,
       mutes: phone.mutes,
     });
@@ -333,20 +338,25 @@ export class PhoneHub {
   private async open(s: Session, m: Frame): Promise<void> {
     const ref = parseThread(m.thread);
     const thread = String(m.thread);
-    s.open = ref ? { thread, sent: false, wait: "" } : null;
-    const opened = ref ? await this.o.store.thread(ref) : null;
+    s.open = ref ? { thread, sent: false, wait: "", details: "", documents: null } : null;
+    // Both reads are next to each other in the thread's queue: no change comes between them and is lost.
+    const [opened, record] = await Promise.all([ref ? this.o.store.thread(ref) : null, ref?.kind === "spec" ? this.o.store.documents(ref) : null]);
     if (!opened) {
       s.open = null;
       return this.refuse(s, "open", NO_THREAD_TEXT);
     }
-    this.thread(s, this.o.board.put(opened), opened.thread?.messages ?? []);
+    this.thread(s, this.o.board.put(opened), opened.thread?.messages ?? [], ref?.kind === "spec" ? (record?.documents ?? []) : null);
   }
 
-  /** Send the full thread. It replaces what the phone has. */
-  private thread(s: Session, { facts }: Entry, messages: ThreadMessage[]): void {
+  /** Send the full thread, with the details and the documents after it. It replaces what the phone has. */
+  private thread(s: Session, entry: Entry, messages: ThreadMessage[], documents: SpecDocument[] | null): void {
+    const { facts } = entry;
     const wait = { wait: facts.wait, question: facts.question };
-    s.open = { thread: facts.thread, sent: true, wait: JSON.stringify(wait) };
+    const open = { thread: facts.thread, sent: true, wait: JSON.stringify(wait), details: "", documents };
+    s.open = open;
     this.send(s, { type: "thread", thread: facts.thread, messages, ...wait, shipped: facts.shipped });
+    this.details(s, open, entry);
+    if (documents) this.send(s, { type: "documents", thread: facts.thread, documents });
   }
 
   private async read(s: Session, m: Frame): Promise<void> {
@@ -550,14 +560,19 @@ export class PhoneHub {
       if (!s.ready) continue;
       this.row(s, change.thread, change.shipped);
       if (s.open?.thread !== change.thread || !s.open.sent) continue;
+      // The spec ended, or it is another one now: the documents of the old one are gone.
+      if (s.open.documents && (change.again || (!change.entry && !change.dropped))) s.open.documents = [];
       if (!change.entry) s.open.gone = true;
       else if (change.all || s.open.gone) {
         // The messages on the screen have another order, or they are from an old spec with this slug.
-        this.thread(s, change.entry, change.all ?? change.messages);
+        this.thread(s, change.entry, change.all ?? change.messages, s.open.documents);
         continue;
       }
       for (const message of change.messages) this.send(s, { type: "message", thread: change.thread, message });
-      if (change.entry) this.question(s, s.open, change.entry);
+      if (change.entry) {
+        this.question(s, s.open, change.entry);
+        this.details(s, s.open, change.entry);
+      }
     }
   }
 
@@ -568,6 +583,23 @@ export class PhoneHub {
     if (open.wait === text) return;
     open.wait = text;
     this.send(s, { type: "question", thread: open.thread, ...wait });
+  }
+
+  /** Send the PRs and the references of the open thread when they are other ones than the phone has. */
+  private details(s: Session, open: NonNullable<Session["open"]>, { facts }: Entry): void {
+    const text = JSON.stringify(facts.details);
+    if (open.details === text) return;
+    open.details = text;
+    this.send(s, { type: "details", thread: open.thread, ...facts.details });
+  }
+
+  /** The store tells only a list that is another one. */
+  private documentsChanged(thread: string, documents: SpecDocument[]): void {
+    for (const s of this.sessions) {
+      if (!s.ready || s.open?.thread !== thread || !s.open.sent) continue;
+      s.open.documents = documents;
+      this.send(s, { type: "documents", thread, documents });
+    }
   }
 
   private allRows(): void {

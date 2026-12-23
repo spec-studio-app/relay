@@ -25,7 +25,18 @@ test("each fixture is a frame that the relay accepts or sends", { skip }, async 
     const thread = f("thread");
     const file = thread.messages[0].attachments[0];
     const address = { repoKey: "1a2b3c4d5e6f", slug: "newsletter" };
-    const state = { slug: "newsletter", title: row.title, stage: row.stage, status: row.status, statusNote: row.note, createdAt: "2026-12-01T00:00:00Z" };
+    // The PRs and the references of f("details"), as `studio show --json` has them.
+    const macState = {
+      repos: [
+        { path: "/Users/me/code/site", role: "linked", mergeOrder: 2, pr: { number: 31, url: "https://github.com/acme/site/pull/31", state: "merged", draft: false, pollError: "gh pr view 31: no network" } },
+        { path: "/Users/me/code/platform", role: "home", mergeOrder: 1, pr: { number: 214, url: "https://github.com/acme/platform/pull/214", state: "open", draft: true, checks: "failing", reviewDecision: "REVIEW_REQUIRED" } },
+      ],
+      references: [
+        { id: "1", title: "GROW-88", link: "https://linear.app/acme/issue/GROW-88", status: "In progress", description: "The request of the growth team.", addedAt: "2026-12-01T00:00:00Z" },
+        { id: "2", link: "https://github.com/acme/platform/issues/318", addedAt: "2026-12-01T00:00:00Z" },
+      ],
+    };
+    const state = { slug: "newsletter", title: row.title, stage: row.stage, status: row.status, statusNote: row.note, createdAt: "2026-12-01T00:00:00Z", ...macState };
     const turn = f("agent-turn");
     const areas = f("agent-areas");
     const repo = areas.areas.find((a: Frame) => a.color === "blue").repos.find((r: string) => r.endsWith("/platform"));
@@ -64,8 +75,20 @@ test("each fixture is a frame that the relay accepts or sends", { skip }, async 
     assert.deepEqual(summary.top, f("http-summary").top);
     assert.deepEqual(Object.keys(summary).sort(), Object.keys(f("http-summary")).sort());
 
+    // The documents of the spec: the list, the uploads, and the list again.
+    const documents = f("agent-documents");
+    agent.send(documents);
+    assert.deepEqual(await agent.next("documents-ok"), f("agent-documents-ok"));
+    agent.send(f("agent-document-upload"));
+    assert.equal((await agent.next("upload-url")).objectKey, f("documents").documents[1].objectKey);
+    for (const d of f("documents").documents) if (d.objectKey) h.bucket.objects.set(d.objectKey, { body: Buffer.alloc(d.size), contentType: d.contentType, metadata: {} });
+    agent.send(documents);
+    assert.deepEqual((await agent.next("documents-ok")).missing, []);
+
     phone.send(f("open"));
     assert.deepEqual(await phone.next("thread"), thread);
+    assert.deepEqual(await phone.next("details"), f("details"));
+    assert.deepEqual(await phone.next("documents"), f("documents"));
     phone.send(f("read"));
     assert.equal((await phone.next("row")).row.unread, 0);
 
@@ -113,6 +136,8 @@ test("each fixture is a frame that the relay accepts or sends", { skip }, async 
     phone.send(f("close"));
     agent.send({ type: "sync", spec: address, lines: [{ line: 2, event: { kind: "merged" } }], state: { ...state, stage: "merged" }, turn: null });
     assert.deepEqual(await phone.next("row-gone"), f("row-gone"));
+    agent.send(documents);
+    assert.deepEqual(await agent.next("documents-ok"), f("agent-documents-refused"));
     phone.send({ ...f("send"), id: "7f1c2f0e-1f55-4c39-9a53-2d1f6a0f9b11" });
     assert.deepEqual({ ...(await phone.next("not-sent")), id: f("not-sent").id }, f("not-sent"));
     phone.send({ ...f("open"), thread: "spec:1a2b3c4d5e6f:none" });

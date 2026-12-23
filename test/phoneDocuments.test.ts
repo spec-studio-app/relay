@@ -7,7 +7,8 @@ import { createHash } from "node:crypto";
 import { specAddress } from "../src/store/address.js";
 import { AGENT_SECRET, connectAgent, type FakeAgent } from "./helpers.js";
 import { eventually, harness, skipWithoutBundled, type Harness } from "./storeHarness.js";
-import type { Frame } from "./phoneClient.js";
+import { connectPhone, pairPhone, type FakePhone, type Frame } from "./phoneClient.js";
+import { detailsOf } from "../src/rules/phoneRules.js";
 
 const skip = skipWithoutBundled();
 const REPO = "/Users/me/code/app";
@@ -224,4 +225,162 @@ test("R10.S4: a relay with no bucket does not say that it takes documents, and r
     },
     { noBucket: true },
   );
+});
+
+/** A paired phone that is past its inbox. */
+async function phoneOf(t: Relay): Promise<FakePhone> {
+  const phone = await connectPhone(t.base, (await pairPhone(t.base)).secret);
+  await phone.next("inbox");
+  return phone;
+}
+
+const pr = (number: number, over: Frame = {}) => ({ number, url: `https://github.com/acme/app/pull/${number}`, state: "open", draft: false, headSha: "abc", source: "poll", updatedAt: "2026-12-22T10:00:00Z", ...over });
+const details = (over: Frame = {}) => ({ type: "details", thread, prs: [], references: [], ...over });
+/** The types of the frames about the open thread, in their order. */
+const order = (phone: FakePhone) => phone.frames.map((f) => f.type).filter((type) => ["thread", "details", "documents"].includes(type));
+
+test("R3.S1: the open thread gets its documents after the details, and again at each change; a download works, and another thread's document does not", { skip }, async () => {
+  await withRelay(async ({ h, t, agent }) => {
+    sync(agent);
+    const one = doc("spec.md", "one");
+    await list(agent, [one]);
+    const phone = await phoneOf(t);
+    const other = await phoneOf(t);
+    phone.send({ type: "open", thread });
+    assert.deepEqual(await phone.next("documents"), { type: "documents", thread, documents: [] }, "no stored document gives an empty list");
+    assert.deepEqual(order(phone), ["thread", "details"]);
+    const objectKey = await upload(h, agent, "spec.md", "one");
+    await list(agent, [one]);
+    assert.deepEqual((await phone.next("documents")).documents, [{ ...one, objectKey }]);
+    await list(agent, [one]);
+    const large = doc("design/film.gif", "x", { size: 6 * 1024 * 1024 });
+    await list(agent, [one, large]);
+    // The same list gave no frame: the next one has the large file.
+    assert.deepEqual((await phone.next("documents")).documents, [{ ...one, objectKey }, { ...large, error: "too-large" }]);
+
+    const download = async (key: string) => {
+      const id = `d-${++ids}`;
+      phone.send({ type: "download", id, objectKey: key });
+      return (await phone.next("download-url", (f) => f.id === id)).ok;
+    };
+    assert.equal(await download(objectKey), true);
+    const foreign = objectKey.replace("/s/_docs/", "/none/_docs/");
+    h.bucket.objects.set(foreign, { body: Buffer.from("one"), contentType: "text/markdown", metadata: {} });
+    assert.equal(await download(foreign), false);
+
+    phone.send({ type: "close", thread });
+    phone.send({ type: "mute", thread, on: false });
+    phone.send({ type: "nothing" });
+    await phone.next("error");
+    await list(agent, []);
+    phone.send({ type: "open", thread });
+    assert.deepEqual((await phone.next("documents")).documents, []);
+    assert.deepEqual(order(phone).filter((type) => type === "documents"), [], "a thread that is not open gets nothing");
+    assert.deepEqual(order(other), [], "the other phone has no open thread");
+    await phone.close();
+    await other.close();
+  });
+});
+
+test("R6.S1, R6.S2, R6.S5: the PRs come in merge order with the words of the wire, and again only at a change", { skip }, async () => {
+  await withRelay(async ({ t, agent }) => {
+    const repos = (site: Frame) => [
+      { path: "/Users/me/code/app", role: "home", pr: pr(12, { draft: true, checks: "passing", reviewDecision: "APPROVED" }) },
+      { path: "/Users/me/code/docs", role: "linked", mergeOrder: 2 },
+      { path: "/Users/me/code/site/", role: "linked", mergeOrder: 1, pr: pr(7, site) },
+    ];
+    sync(agent, { state: show({ repos: repos({ checks: "pending" }) }) });
+    await agent.next("synced");
+    const phone = await phoneOf(t);
+    phone.send({ type: "open", thread });
+    const card = (repo: string, number: number, over: Frame) => ({ repo, number, url: `https://github.com/acme/app/pull/${number}`, state: "open", draft: false, checks: null, review: null, problem: false, ...over });
+    const app = card("app", 12, { draft: true, checks: "passing", review: "APPROVED" });
+    assert.deepEqual(await phone.next("details"), details({ prs: [card("site", 7, { checks: "pending" }), app] }));
+    // A new note changes no PR.
+    agent.send({ type: "state", spec, state: show({ statusNote: "Tests run.", repos: repos({ checks: "pending", updatedAt: "2026-12-22T11:00:00Z" }) }), turn: working });
+    await phone.next("row", (f) => f.row.note === "Tests run.");
+    agent.send({ type: "state", spec, state: show({ repos: repos({ checks: "failing", pollError: "gh pr view 7: no network" }) }), turn: working });
+    assert.deepEqual(await phone.next("details"), details({ prs: [card("site", 7, { checks: "failing", problem: true }), app] }));
+    assert.deepEqual(order(phone).filter((type) => type === "details"), []);
+    await phone.close();
+  });
+});
+
+test("the details of a state: a PR that the Mac never read, a reference with no title, and what is not valid", () => {
+  assert.deepEqual(detailsOf(null), { prs: [], references: [] });
+  assert.deepEqual(detailsOf({ repos: "x", references: [null, 3, { link: "file:///etc/passwd" }, { title: "No link" }] }), { prs: [], references: [] });
+  const { prs, references } = detailsOf({
+    repos: [{ path: "/a/app", role: "home", pr: { number: 3, url: "", pollError: "no network" } }, { path: "/a/site", role: "linked", pr: null }, { path: "/a/x", pr: { url: "https://x" } }],
+    references: [{ link: " https://www.Example.com/a/b/?q=1 ", title: " ", status: "" }, { link: "https://example.com", title: "Home", status: "done", description: " Why " }],
+  });
+  assert.deepEqual(prs, [{ repo: "app", number: 3, url: "", state: "open", draft: false, checks: null, review: null, problem: true }]);
+  assert.deepEqual(references, [
+    { title: "Example.com · b", link: "https://www.Example.com/a/b/?q=1", status: null, description: null },
+    { title: "Home", link: "https://example.com", status: "done", description: "Why" },
+  ]);
+});
+
+test("R7.S1: a new reference reaches the open thread", { skip }, async () => {
+  await withRelay(async ({ t, agent }) => {
+    sync(agent);
+    await agent.next("synced");
+    const phone = await phoneOf(t);
+    phone.send({ type: "open", thread });
+    assert.deepEqual(await phone.next("details"), details());
+    agent.send({ type: "state", spec, state: show({ references: [{ id: "1", title: "ENG-1", link: "https://linear.app/a/issue/ENG-1", status: "source" }] }), turn: working });
+    assert.deepEqual((await phone.next("details")).references, [{ title: "ENG-1", link: "https://linear.app/a/issue/ENG-1", status: "source", description: null }]);
+    await phone.close();
+  });
+});
+
+test("R2.S5: a chat gets details with empty lists, and no documents", { skip }, async () => {
+  await withRelay(async ({ h, t }) => {
+    await h.benches.report({ repoKey: "chat-dc33", scope: { name: "Wiring", kind: "chat", reach: 1 }, open: true, turn: null, canMessage: true, reason: null });
+    const phone = await phoneOf(t);
+    phone.send({ type: "open", thread: "chat:chat-dc33" });
+    assert.deepEqual(await phone.next("details"), details({ thread: "chat:chat-dc33" }));
+    phone.send({ type: "nothing" });
+    await phone.next("error");
+    assert.deepEqual(order(phone), ["thread"]);
+    await phone.close();
+  });
+});
+
+test("a spec that is dropped and comes back shows its documents again; one that is made again with the slug shows none", { skip }, async () => {
+  await withRelay(async ({ h, t, agent }) => {
+    sync(agent);
+    const one = doc("spec.md", "one");
+    await list(agent, [one]);
+    await upload(h, agent, "spec.md", "one");
+    await list(agent, [one]);
+    const phone = await phoneOf(t);
+    phone.send({ type: "open", thread });
+    assert.equal((await phone.next("documents")).documents.length, 1);
+    agent.send({ type: "gone", spec });
+    await phone.next("row-gone");
+    sync(agent);
+    assert.equal((await phone.next("documents")).documents.length, 1);
+    agent.send({ type: "state", spec, state: show({ createdAt: "2026-12-02T00:00:00Z" }), turn: working });
+    assert.deepEqual((await phone.next("documents")).documents, []);
+    await phone.close();
+  });
+});
+
+test("R10.S2, R10.S4: a Mac that sends no list gives an empty list, also with no bucket", { skip }, async () => {
+  for (const noBucket of [false, true]) {
+    await withRelay(
+      async ({ t, agent }) => {
+        sync(agent, { state: show({ repos: [{ path: REPO, role: "home", pr: pr(1) }] }) });
+        await agent.next("synced");
+        const phone = await connectPhone(t.base, (await pairPhone(t.base)).secret);
+        const welcome = await phone.next("welcome");
+        assert.deepEqual([welcome.documents, welcome.attachments], [true, !noBucket]);
+        phone.send({ type: "open", thread });
+        assert.equal((await phone.next("details")).prs.length, 1);
+        assert.deepEqual((await phone.next("documents")).documents, []);
+        await phone.close();
+      },
+      { noBucket },
+    );
+  }
 });

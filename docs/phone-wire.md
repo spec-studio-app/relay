@@ -52,13 +52,15 @@ A wrong secret gets HTTP 401 at the upgrade. Close codes: 4001 `unpaired`, 4002 
 
 ### Relay to phone
 
-- `welcome` `{ version: 1, wires: [1], relayVersion, phoneId, pushes: bool, attachments: bool, attachmentMaxBytes, settings, mutes: [thread] }`.
+- `welcome` `{ version: 1, wires: [1], relayVersion, phoneId, pushes: bool, attachments: bool, attachmentMaxBytes, documents: bool, settings, mutes: [thread] }`. `documents: true`: the relay knows the documents of a spec. A relay before 0.12.0 has no such field. `attachments: false`: the relay has no bucket, so it has no message files and no documents.
 - `incompatible` `{ tooOld: "app" | "relay", wires, relayVersion, text }`, then close 4002.
 - `inbox` `{ at, mac, rows: [<row>] }`: after the welcome. The full list.
 - `row` `{ row }`: a new or changed row. `row-gone` `{ thread, shipped: bool }`.
 - `mac` `{ mac }`: `{ online: bool, lastSeenAt: time or null }`.
 - `thread` `{ thread, messages: [<message>], question: <question> or null, wait: "question" | "permission" | null, shipped: bool }`: the full thread. The relay can send it again while the thread is open: when a late message changes the order, or when the spec was made again with the same slug. The app then replaces all messages of the thread.
 - `message` `{ thread, message }`: a new message, or a new `delivery` of a known one (same `id`).
+- `details` `{ thread, prs: [<pr>], references: [<reference>] }`: after each `thread`, and at each change while the thread is open. A chat has two empty lists.
+- `documents` `{ thread, documents: [<document>] }`: after `details` for a spec, and at each change while the thread is open. The full list, in the order of the Mac. It is empty for a spec with no documents. A chat gets no such frame.
 - `question` `{ thread, wait, question }`: the wait of the open thread changed.
 - `sent` `{ id, message }`: the answer to `send`. `not-sent` `{ id, text }`: the relay refused it for good (the spec shipped, the text is too long, an attachment is not there).
 - `upload-url` `{ id, ok, url?, objectKey?, headers?, text? }`, `download-url` `{ id, ok, url?, text? }`.
@@ -88,12 +90,48 @@ The group comes from the turn: `needsYou: true` gives `needsYou`. Else `working`
 
 `{ id, questions: [{ header, question, multiSelect, options: [{ label, description }] }] }`
 
+### PR
+
+`{ repo, number, url, state: "open" | "closed" | "merged", draft: bool, checks: "pending" | "passing" | "failing" | null, review: string or null, problem: bool }`
+
+- `repo` is the name of the repo. `prs` is in merge order.
+- `url` is empty when the Mac did not read the PR yet.
+- `review` is GitHub's decision: `APPROVED`, `CHANGES_REQUESTED` or `REVIEW_REQUIRED`.
+- `problem`: the last read of the PR failed on the Mac. The other fields have the last known state.
+
+### Reference
+
+`{ title, link, status: string or null, description: string or null }`
+
+`title` always has a text: for a reference with no title, the host and the last part of the link, as on the Mac.
+
+### Document
+
+`{ path, contentType, size, sha256, modifiedAt, objectKey?, error?: "too-large" }`
+
+- `path` is relative to the documents folder of the spec, for example `design/scene-1.png`.
+- A document has an `objectKey` or an `error`. The phone gets the file with `download`. `too-large`: the file is above `attachmentMaxBytes`, so the relay does not have it.
+- Two documents with the same bytes can have the same `objectKey`.
+- The relay has only the newest version. An `objectKey` of an older list stops working.
+
 ## The Mac's agent (wire version 3, additions)
 
 The welcome has `"phones": true`. Only then the agent sends these:
 
 - In each `turn` (of `sync`, `state` and the bench reports): `wait: "question" | "permission"`, `question: <question>`, and `since: <time>`. Each one is missing when it does not hold.
 - The frame `areas` `{ areas: [{ name, color, repos: [path] }] }`: after the welcome, and at each change.
+
+### The documents of a spec
+
+The welcome has `"documents": true` when the relay has a phone store and a bucket. Only then the agent sends these:
+
+- `documents` `{ id, spec: { repoKey, slug }, documents: [{ path, contentType, size, sha256, modifiedAt }] }`: the full list of a spec, 200 or fewer. A `path` is relative to the documents folder. The relay refuses the whole list for a path that is absolute, has an empty part, `.`, `..`, a backslash or a control character, or comes two times. `sha256` is in lower-case hex.
+- The answer is `documents-ok` `{ id, ok: true, missing: [<sha256>] }` or `{ id, ok: false, text }`. `missing` has the hashes whose bytes are not in the bucket, each one time. A file above the limit is not in it. A spec that is unknown, dropped or merged gets `ok: false`.
+- `upload-url` with `"document": true` and the `sha256`, and with the file name of the path as `filename`. The object key is `<prefix of the spec>_docs/<sha256>-<filename>`. The answer is the `upload-url` of today.
+
+The agent uploads each missing file and sends the list again. While a hash is missing, the relay keeps the old version of that path. A path that is not in the list goes. The relay removes the objects that no document uses. At the end of the spec it removes the list and all its objects. A spec that is made again with the same slug starts with no document.
+
+### Messages
 
 A message from a phone comes to the agent as a normal `message` or `bench-message` with `from: "coordinator"`, plus `via: "iphone"` and, for an answer, `answers: <question id>` and `answersText: <the text of that question>`. An agent that does not know these fields treats it as a message from Claude AI. Only the phone hub sets them.
 

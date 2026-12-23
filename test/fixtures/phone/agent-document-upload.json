@@ -1,0 +1,13 @@
+{
+  "type": "upload-url",
+  "id": "up-1",
+  "spec": {
+    "repoKey": "1a2b3c4d5e6f",
+    "slug": "newsletter"
+  },
+  "document": true,
+  "filename": "scene-1.png",
+  "contentType": "image/png",
+  "size": 48211,
+  "sha256": "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2"
+}

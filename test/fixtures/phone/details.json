@@ -1,0 +1,40 @@
+{
+  "type": "details",
+  "thread": "spec:1a2b3c4d5e6f:newsletter",
+  "prs": [
+    {
+      "repo": "platform",
+      "number": 214,
+      "url": "https://github.com/acme/platform/pull/214",
+      "state": "open",
+      "draft": true,
+      "checks": "failing",
+      "review": "REVIEW_REQUIRED",
+      "problem": false
+    },
+    {
+      "repo": "site",
+      "number": 31,
+      "url": "https://github.com/acme/site/pull/31",
+      "state": "merged",
+      "draft": false,
+      "checks": null,
+      "review": null,
+      "problem": true
+    }
+  ],
+  "references": [
+    {
+      "title": "GROW-88",
+      "link": "https://linear.app/acme/issue/GROW-88",
+      "status": "In progress",
+      "description": "The request of the growth team."
+    },
+    {
+      "title": "github.com · 318",
+      "link": "https://github.com/acme/platform/issues/318",
+      "status": null,
+      "description": null
+    }
+  ]
+}
