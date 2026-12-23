@@ -561,7 +561,8 @@ export class PhoneHub {
       this.row(s, change.thread, change.shipped);
       if (s.open?.thread !== change.thread || !s.open.sent) continue;
       // The spec ended, or it is another one now: the documents of the old one are gone.
-      if (s.open.documents && (change.again || (!change.entry && !change.dropped))) s.open.documents = [];
+      const emptied = !!s.open.documents?.length && (change.again || (!change.entry && !change.dropped));
+      if (emptied) s.open.documents = [];
       if (!change.entry) s.open.gone = true;
       else if (change.all || s.open.gone) {
         // The messages on the screen have another order, or they are from an old spec with this slug.
@@ -572,6 +573,7 @@ export class PhoneHub {
       if (change.entry) {
         this.question(s, s.open, change.entry);
         this.details(s, s.open, change.entry);
+        if (emptied) this.send(s, { type: "documents", thread: change.thread, documents: [] });
       }
     }
   }

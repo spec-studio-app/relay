@@ -27,7 +27,7 @@ export interface DocumentRecord {
   /** The epoch of the spec: a spec that was made again with the same slug starts with no document. */
   epoch: number;
   documents: SpecDocument[];
-  /** Objects that no document uses, whose removal failed. */
+  /** Objects that no document uses: they wait for their removal, or the Mac got a URL for their upload. */
   unused: string[];
 }
 

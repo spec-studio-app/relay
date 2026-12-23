@@ -12,6 +12,7 @@ import {
   lastStatus,
   mirrorFields,
   questionText,
+  referenceTitle,
   type BenchState,
   type OpenQuestion,
   type SpecWorkflowState,
@@ -234,14 +235,6 @@ function webLink(value: unknown): string | null {
   return text && /^https?:\/\/[^/\s]/i.test(text) ? text : null;
 }
 
-/** The title of a reference with none, as on the Mac: "<host> · <last path part>". */
-function linkTitle(link: string): string {
-  const [, host, path] = /^https?:\/\/(?:[^/?#@]*@)?([^/?#:]+)[^/?#]*([^?#]*)/i.exec(link) ?? [];
-  if (!host) return link;
-  const last = path.split("/").filter(Boolean).pop();
-  return [host.replace(/^www\./, ""), ...(last ? [last] : [])].join(" · ");
-}
-
 /** The PRs and the references in the Mac's state of a spec (`studio show --json`). */
 export function detailsOf(state: Record<string, unknown> | null): Details {
   // The order of the Mac: the given merge order, then the home repo, then the rest.
@@ -269,7 +262,7 @@ export function detailsOf(state: Record<string, unknown> | null): Details {
   });
   const references = objects(state?.references).flatMap((r): ReferenceFacts[] => {
     const link = webLink(r.link);
-    return link ? [{ title: textOf(r.title) ?? linkTitle(link), link, status: textOf(r.status), description: textOf(r.description) }] : [];
+    return link ? [{ title: referenceTitle(textOf(r.title), link), link, status: textOf(r.status), description: textOf(r.description) }] : [];
   });
   return { prs, references };
 }

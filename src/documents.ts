@@ -66,16 +66,18 @@ export class SpecDocuments {
       return { ok: false, text: BUCKET_TEXT };
     }
     const { documents, missing, unused } = mergeDocuments(record, wanted, plan, attachments.maxBytes, there);
+    // The record names each object that the bucket can have: after a stop of the
+    // relay, or an upload that no list confirmed, the next list removes it.
+    const asked = missing.flatMap((sha256) => (plan.byHash.get(sha256) ?? []).map((object) => object.objectKey));
     const next = { epoch: record.epoch, documents };
-    if (!(await store.setDocuments(spec, { ...next, unused: [] }))) return { ok: false, text: NO_OPEN_SPEC_TEXT };
+    if (!(await store.setDocuments(spec, { ...next, unused: [...unused, ...asked] }))) return { ok: false, text: NO_OPEN_SPEC_TEXT };
+    if (unused.length === 0) return { ok: true, missing };
     // The new list is in the store: no phone gets these objects from it any more.
     const failed: string[] = [];
     await each(unused, (objectKey) => attachments.remove(objectKey).catch(() => void failed.push(objectKey)));
-    if (failed.length > 0) {
-      this.o.log?.({ event: "documents_remove_failed", count: failed.length });
-      // The next list tries again. The end of the spec removes what is left.
-      await store.setDocuments(spec, { ...next, unused: failed }).catch(() => false);
-    }
+    // The next list tries again. The end of the spec removes what is left.
+    if (failed.length > 0) this.o.log?.({ event: "documents_remove_failed", count: failed.length });
+    await store.setDocuments(spec, { ...next, unused: [...failed, ...asked] }).catch(() => false);
     return { ok: true, missing };
   }
 

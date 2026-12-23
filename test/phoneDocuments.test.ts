@@ -124,6 +124,41 @@ test("a removal that fails does not fail the list, and the next list tries it ag
   });
 });
 
+test("an upload that no list confirmed goes with the next list", { skip }, async () => {
+  await withRelay(async ({ h, agent }) => {
+    sync(agent);
+    const three = doc("spec.md", "three");
+    await list(agent, [doc("spec.md", "one")]);
+    // The Mac loses the connection after the upload, and the file changes before the next list.
+    await upload(h, agent, "spec.md", "one");
+    assert.deepEqual(await list(agent, [three]), { ok: true, missing: [three.sha256] });
+    assert.deepEqual(objects(h), []);
+    const key = await upload(h, agent, "spec.md", "three");
+    assert.deepEqual(await list(agent, [three]), { ok: true, missing: [] });
+    assert.deepEqual(objects(h), [key]);
+    assert.deepEqual((await h.store.phones.documents(spec))?.unused, []);
+  });
+});
+
+test("a stop of the relay before a removal: the record still names the object", { skip }, async () => {
+  await withRelay(async ({ h, agent }) => {
+    sync(agent);
+    const one = doc("spec.md", "one");
+    await list(agent, [one]);
+    const key = await upload(h, agent, "spec.md", "one");
+    await list(agent, [one]);
+    const remove = h.bucket.remove.bind(h.bucket);
+    let atRemoval: string[] | undefined;
+    h.bucket.remove = async (k) => {
+      atRemoval = (await h.store.phones.documents(spec))?.unused;
+      await remove(k);
+    };
+    await list(agent, []);
+    assert.deepEqual(atRemoval, [key]);
+    assert.deepEqual((await h.store.phones.documents(spec))?.unused, []);
+  });
+});
+
 test("two lists of one spec at the same time apply in order: the removal of the first never takes an object of the second", { skip }, async () => {
   await withRelay(async ({ h, agent }) => {
     sync(agent);
@@ -311,12 +346,13 @@ test("the details of a state: a PR that the Mac never read, a reference with no 
   assert.deepEqual(detailsOf({ repos: "x", references: [null, 3, { link: "file:///etc/passwd" }, { title: "No link" }] }), { prs: [], references: [] });
   const { prs, references } = detailsOf({
     repos: [{ path: "/a/app", role: "home", pr: { number: 3, url: "", pollError: "no network" } }, { path: "/a/site", role: "linked", pr: null }, { path: "/a/x", pr: { url: "https://x" } }],
-    references: [{ link: " https://www.Example.com/a/b/?q=1 ", title: " ", status: "" }, { link: "https://example.com", title: "Home", status: "done", description: " Why " }],
+    references: [{ link: " https://www.Example.com/a/b/?q=1 ", title: " ", status: "" }, { link: "https://example.com", title: "Home", status: "done", description: " Why " }, { link: "https://www.example.com/Dex%20Guide" }],
   });
   assert.deepEqual(prs, [{ repo: "app", number: 3, url: "", state: "open", draft: false, checks: null, review: null, problem: true }]);
   assert.deepEqual(references, [
     { title: "Example.com · b", link: "https://www.Example.com/a/b/?q=1", status: null, description: null },
     { title: "Home", link: "https://example.com", status: "done", description: "Why" },
+    { title: "example.com · Dex Guide", link: "https://www.example.com/Dex%20Guide", status: null, description: null },
   ]);
 });
 
@@ -361,6 +397,25 @@ test("a spec that is dropped and comes back shows its documents again; one that 
     sync(agent);
     assert.equal((await phone.next("documents")).documents.length, 1);
     agent.send({ type: "state", spec, state: show({ createdAt: "2026-12-02T00:00:00Z" }), turn: working });
+    assert.deepEqual((await phone.next("documents")).documents, []);
+    await phone.close();
+  });
+});
+
+test("a change that starts another spec empties the documents of an open phone, also with no new thread", { skip }, async () => {
+  await withRelay(async ({ h, t, agent }) => {
+    sync(agent);
+    const one = doc("spec.md", "one");
+    await list(agent, [one]);
+    await upload(h, agent, "spec.md", "one");
+    await list(agent, [one]);
+    const phone = await phoneOf(t);
+    phone.send({ type: "open", thread });
+    assert.equal((await phone.next("documents")).documents.length, 1);
+    // The change of a store whose merge failed: `again` with no messages.
+    const { facts } = (await h.store.phones.thread({ kind: "spec", ...spec }))!;
+    const store = h.store.phones as unknown as { emit(change: Frame): void };
+    store.emit({ type: "thread", thread, facts, shipped: false, messages: [], info: null, made: false, again: true });
     assert.deepEqual((await phone.next("documents")).documents, []);
     await phone.close();
   });
