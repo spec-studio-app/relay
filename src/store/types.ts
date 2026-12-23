@@ -220,13 +220,17 @@ export interface PushNeed {
 export interface PushNews {
   /** When the relay got the first message that no notification has told. */
   at: number;
+  /** When the relay got the newest message. */
+  cameAt: number;
   done: boolean;
-  /** When the notification went out. */
+  /** When a notification of this row last went out. A newer message keeps it. */
   toldAt?: number;
   /** The time of the message, by the Mac's clock. */
   sentAt: number;
   title: string;
   body: string;
+  /** The spec closed after it shipped, or its folder is gone. The user still did not see the message. */
+  gone?: "shipped" | "dropped";
 }
 
 /** The state of the pushes: what a restart must not send again. */

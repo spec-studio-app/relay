@@ -10,15 +10,17 @@ import { randomUUID } from "node:crypto";
 import type { Logger } from "../log.js";
 import { NOTICES_KEEP, groupOf, noticeBody, type Notice, type PhoneState } from "../rules/phoneRules.js";
 import { NEED_WAIT_MS, awayAt, generalText, groupText, presenceOf, type GroupRow, type Presence, type PresenceReport } from "../rules/pushRules.js";
-import type { PhoneStore, PushRecord } from "../store/types.js";
+import type { PhoneStore, PushNeed, PushNews, PushRecord } from "../store/types.js";
 import type { ApnsClient, ApnsSend } from "./apns.js";
-import type { Board, ThreadChange } from "./board.js";
+import type { Board, Entry, ThreadChange } from "./board.js";
 import { NO_PUSHES_TEXT, type PhonePushes } from "./hub.js";
 
 /** A thread that starts with old messages: only a message of the last minutes is news. */
 const NEW_MESSAGE_MS = 10 * 60_000;
 const MESSAGE_START = 200;
 const RETRY_MS = 30_000;
+/** Nobody can open a spec that is gone: its unseen message stays for a day. */
+const GONE_KEEP_MS = 24 * 60 * 60_000;
 /** Each push of the rows has this ID, so that the iPhone shows one notification. */
 export const ROWS_COLLAPSE_ID = "rows";
 
@@ -47,10 +49,21 @@ export function clearPayload(id: string): object {
   return { aps: { "content-available": 1 }, id, kind: "clear" };
 }
 
-/** True when the two give one text: one row has no count, so its kind does not matter. */
-function sameText(a: GroupRow[], b: GroupRow[]): boolean {
-  const key = (rows: GroupRow[]) => JSON.stringify(rows.length === 1 ? rows[0].thread : rows.map((row) => [row.thread, row.kind]));
+function sameRows(a: GroupRow[], b: GroupRow[]): boolean {
+  const key = (rows: GroupRow[]) => JSON.stringify(rows.map((row) => [row.thread, row.kind]));
   return key(a) === key(b);
+}
+
+/** The session sent the message and then needed the user: the message can have waited its minute before the need came. */
+function sameEvent(need: PushNeed | undefined, item: PushNews): boolean {
+  return !need || item.cameAt >= need.at - 2 * NEED_WAIT_MS;
+}
+
+/** What is new in a thread now. `told`: its need came with a message that went out already. */
+interface Due {
+  need: boolean;
+  news: boolean;
+  told: boolean;
 }
 
 export interface PushesOptions {
@@ -76,6 +89,7 @@ export class Pushes implements PhonePushes {
   private closed = false;
   /** The changes from before the start. */
   private early: ThreadChange[] = [];
+  private earlyOpened = new Set<string>();
   private saves: Promise<void> = Promise.resolve();
   /** The rounds go one after the other: two of them never send for the same row. */
   private rounds: Promise<void> = Promise.resolve();
@@ -92,6 +106,7 @@ export class Pushes implements PhonePushes {
       all: () => {
         if (!this.started) return;
         for (const thread of o.board.threads()) this.need(thread);
+        this.dropHiddenNews();
         this.keep();
       },
       // A mute or a setting can take a row out of the notification.
@@ -133,12 +148,13 @@ export class Pushes implements PhonePushes {
       if (!known && !record && this.needsYou(thread)) this.record.needs[thread] = { at: now, done: true };
       else this.need(thread);
     }
-    for (const thread of Object.keys(this.record.news)) {
-      const entry = this.o.board.get(thread);
-      if (!entry?.facts.shipped && !this.o.board.isShown(entry)) delete this.record.news[thread];
-    }
+    this.dropHiddenNews();
     this.started = true;
     for (const change of this.early.splice(0)) this.changed(change);
+    // What the user saw while the relay started.
+    for (const thread of this.looked.keys()) this.see(thread);
+    for (const thread of this.earlyOpened) this.opened(thread);
+    this.earlyOpened.clear();
     this.keep();
   }
 
@@ -163,7 +179,10 @@ export class Pushes implements PhonePushes {
 
   /** The user has the thread on the screen of a phone: they know what it says now. */
   opened(thread: string): void {
-    if (!this.started) return;
+    if (!this.started) {
+      this.earlyOpened.add(thread);
+      return;
+    }
     const known = this.record.needs[thread];
     const news = this.record.news[thread];
     if (!news && (!known || known.seen !== undefined)) return;
@@ -182,6 +201,19 @@ export class Pushes implements PhonePushes {
   private needsYou(thread: string): boolean {
     const entry = this.o.board.get(thread);
     return this.o.board.isShown(entry) && groupOf(entry.facts.turn) === "needsYou";
+  }
+
+  /** True when the user can know the spec or the chat of this message. A shipped spec leaves the inbox, and its last message still counts. */
+  private tellsNews(entry: Entry): boolean {
+    return !this.o.board.isArchived(entry.facts) && (entry.facts.shipped || this.o.board.isShown(entry));
+  }
+
+  /** Forget each message of a repo that the user archived, or of a row that left the inbox. */
+  private dropHiddenNews(): void {
+    for (const [thread, item] of Object.entries(this.record.news)) {
+      const entry = this.o.board.get(thread);
+      if (entry ? !this.tellsNews(entry) : !item.gone) delete this.record.news[thread];
+    }
   }
 
   /** When the need of the thread started, by the Mac's clock. */
@@ -229,16 +261,26 @@ export class Pushes implements PhonePushes {
       return;
     }
     if (known) delete known.dropped;
-    // They saw the old need, and the session asks the next thing: that is a new need.
-    if (known && (known.seen === undefined || this.since(thread) <= known.seen)) return;
+    // They saw the old need, and the session asks the next thing: that is a new need. Only a time
+    // of the Mac app can say so: when the app quits, the row has a time of the relay, which is later.
+    if (known && (known.seen === undefined || !(Date.parse(this.o.board.get(thread)?.facts.turnSince ?? "") > known.seen))) return;
     this.record.needs[thread] = { at: this.clock.now(), done: false };
     this.see(thread);
   }
 
   private message(change: ThreadChange): void {
     const { thread, entry, shipped, messages } = change;
-    if (!entry || change.again || !(this.o.board.isShown(entry) || shipped)) delete this.record.news[thread];
-    if (!entry || !(this.o.board.isShown(entry) || shipped)) return;
+    const old = this.record.news[thread];
+    if (!entry) {
+      // No one saw the message: it stays when the shipped spec closes, and it comes back with a folder that comes back.
+      const gone = change.dropped ? "dropped" : shipped ? "shipped" : null;
+      if (old && gone) old.gone = gone;
+      else delete this.record.news[thread];
+      return;
+    }
+    if (change.again || !this.tellsNews(entry)) delete this.record.news[thread];
+    else if (old) delete old.gone;
+    if (!this.tellsNews(entry)) return;
     const now = this.clock.now();
     for (const message of messages) {
       const sentAt = Date.parse(message.at) || now;
@@ -251,7 +293,7 @@ export class Pushes implements PhonePushes {
       const text = message.text.replace(/\s+/g, " ").trim();
       const body = text.length > MESSAGE_START ? `${text.slice(0, MESSAGE_START).trimEnd()}…` : text || (message.attachments?.[0]?.filename ?? "");
       const waiting = this.record.news[thread];
-      this.record.news[thread] = { at: waiting && !waiting.done ? waiting.at : now, done: false, sentAt, title: entry.facts.title, body };
+      this.record.news[thread] = { at: waiting && !waiting.done ? waiting.at : now, cameAt: now, done: false, ...(waiting?.toldAt ? { toldAt: waiting.toldAt } : {}), sentAt, title: entry.facts.title, body };
     }
   }
 
@@ -285,41 +327,61 @@ export class Pushes implements PhonePushes {
     const now = this.clock.now();
     const away = awayAt(this.presenceNow);
     const { needs, news } = this.record;
+    let next = Infinity;
+    for (const [thread, item] of Object.entries(news)) {
+      if (!item.gone) continue;
+      if (item.at + GONE_KEEP_MS <= now) delete news[thread];
+      else next = Math.min(next, item.at + GONE_KEEP_MS);
+    }
     const waiting = [
       ...Object.entries(needs).filter(([thread, need]) => !need.done && need.seen === undefined && this.needsYou(thread)),
-      ...Object.entries(news).filter(([, item]) => !item.done),
+      ...Object.entries(news).filter(([, item]) => !item.done && item.gone !== "dropped"),
     ];
-    let next = Infinity;
-    const due = new Set<string>();
+    const due = new Map<string, Due>();
     for (const [thread, item] of waiting) {
       const at = Math.max(item.at + NEED_WAIT_MS, away);
-      if (at <= now) due.add(thread);
+      if (at <= now) due.set(thread, { need: false, news: false, told: false });
       else next = Math.min(next, at);
     }
     this.wake(next - now);
-    /** The rows whose need comes with a message that went out already: a phone that shows messages told them. */
-    const told = new Set<string>();
-    const taken: Array<{ done: boolean; toldAt?: number }> = [];
-    for (const thread of due) {
+    /** How to undo each change, when the store does not take it. */
+    const undo: Array<() => void> = [];
+    for (const [thread, what] of due) {
       const [need, item] = [needs[thread], news[thread]];
-      if (need && !need.done && item?.done && (item.toldAt ?? 0) >= need.at - NEED_WAIT_MS) told.add(thread);
+      what.told = Boolean(need && !need.done && item?.done && sameEvent(need, item));
       // A need and a message of one row are one notification.
-      for (const one of [need, item]) if (one && !one.done) taken.push(one);
-      for (const one of [need, item]) if (one) one.done = true;
-      if (item && !told.has(thread)) item.toldAt = now;
+      if (need && !need.done && need.seen === undefined) {
+        what.need = need.done = true;
+        undo.push(() => (need.done = false));
+      }
+      if (item && !item.done) {
+        what.news = item.done = true;
+        undo.push(() => (item.done = false));
+      }
+      if (item && !what.told) {
+        const { toldAt } = item;
+        item.toldAt = now;
+        undo.push(() => (toldAt === undefined ? delete item.toldAt : (item.toldAt = toldAt)));
+      }
     }
-    if (taken.length > 0) {
+    if (undo.length > 0) {
       // The store has it first: a restart must not send it again.
       try {
         await this.save();
       } catch {
-        for (const one of taken) one.done = false;
+        for (const back of undo) back();
         this.wake(RETRY_MS);
         return;
       }
     }
     const phones = [...this.o.board.phones.values()].filter((phone) => phone.push);
-    await Promise.all(phones.map((phone) => this.bring(phone, due, told).catch(() => this.o.log({ event: "phone_push_failed", reason: "store" }))));
+    await Promise.all(phones.map((phone) => this.bring(phone, due).catch(() => this.o.log({ event: "phone_push_failed", reason: "store" }))));
+  }
+
+  /** The unseen message of the thread, when a notification told the user of it or of an older one. */
+  private toldNews(thread: string): PushNews | null {
+    const item = this.record.news[thread];
+    return item && item.gone !== "dropped" && (item.done || item.toldAt !== undefined) ? item : null;
   }
 
   /** The row of the thread for this phone, or null when it does not belong in its notification. */
@@ -327,33 +389,46 @@ export class Pushes implements PhonePushes {
     if (phone.mutes.includes(thread)) return null;
     const need = this.record.needs[thread];
     if (phone.settings.needsYou && need?.done && need.seen === undefined && this.needsYou(thread)) return { thread, kind: "needs-you" };
-    return phone.settings.messages && this.record.news[thread] ? { thread, kind: "message" } : null;
+    return phone.settings.messages && this.toldNews(thread) ? { thread, kind: "message" } : null;
   }
 
   /** Bring the notification of one phone up to date. */
-  private async bring(phone: PhoneState, due: Set<string>, told: Set<string>): Promise<void> {
+  private async bring(phone: PhoneState, due: Map<string, Due>): Promise<void> {
     const old = this.record.out[phone.id];
-    const threads = new Set([...(old?.rows.map((row) => row.thread) ?? []), ...due]);
+    const threads = new Set([...(old?.rows.map((row) => row.thread) ?? []), ...due.keys()]);
     const all = [...threads].flatMap((thread) => this.rowFor(phone, thread) ?? []);
     const rows = [...all.filter((row) => row.kind === "needs-you"), ...all.filter((row) => row.kind === "message")];
-    const sound = rows.some((row) => due.has(row.thread) && !(told.has(row.thread) && phone.settings.messages));
-    if (!sound && sameText(rows, old?.rows ?? [])) return;
+    const { needsYou, messages } = phone.settings;
+    // Only an event of a kind that this phone shows makes a sound.
+    const sound = rows.some(({ thread }) => {
+      const what = due.get(thread);
+      return what && ((what.need && needsYou && !(what.told && messages)) || (what.news && messages));
+    });
+    if (!sound && sameRows(rows, old?.rows ?? [])) return;
     if (rows.length === 0) {
       delete this.record.out[phone.id];
-      await this.save();
+      // Also with no save: the phone must not keep the notification.
+      await this.save().catch(() => undefined);
       await this.push(phone.id, phone.push!, clearPayload(old!.id), "clear", { background: true });
       return;
     }
-    await this.deliver(phone.id, this.content(rows), generalText(rows), sound ? {} : { quiet: true }, rows);
+    const content = this.content(rows, phone);
+    const shown = old && phone.notices.find((notice) => notice.id === old.id);
+    if (!sound && shown && shown.title === content.title && shown.body === content.body) {
+      old.rows = rows;
+      return;
+    }
+    await this.deliver(phone.id, content, generalText(rows), sound ? {} : { quiet: true }, rows);
   }
 
-  private content(rows: GroupRow[]): Omit<Notice, "id" | "at"> {
+  private content(rows: GroupRow[], phone: PhoneState): Omit<Notice, "id" | "at"> {
     const title = (row: GroupRow) => this.o.board.get(row.thread)?.facts.title ?? this.record.news[row.thread]?.title ?? "";
     if (rows.length > 1) return { thread: null, kind: "group", ...groupText(rows.map((row) => ({ ...row, title: title(row) }))) };
     const [row] = rows;
-    // With a message and a need, the message says more than the state of the row.
-    const news = this.record.news[row.thread];
-    const body = news?.body ?? noticeBody(this.o.board.get(row.thread)!.facts);
+    const news = phone.settings.messages ? this.toldNews(row.thread) : null;
+    // A message that came with the need says more than the state of the row. An older one says nothing about the need.
+    const withNeed = news && sameEvent(this.record.needs[row.thread], news);
+    const body = news && (row.kind === "message" || withNeed) ? news.body : noticeBody(this.o.board.get(row.thread)!.facts);
     return { thread: row.thread, kind: row.kind, title: title(row), body };
   }
 

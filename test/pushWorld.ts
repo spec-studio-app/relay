@@ -101,6 +101,8 @@ export interface World {
 export interface Mac {
   report(over?: object): Promise<void>;
   seen(slug: string, at?: number): Promise<void>;
+  /** The user archives these repos. */
+  archive(repos: string[]): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -148,6 +150,7 @@ export async function world(fn: (w: World) => Promise<void>): Promise<void> {
       return {
         report: (over = {}) => taken({ type: "presence", idleMs: 0, locked: false, asleep: false, awayAfterMs: 5 * MINUTE, ...over }),
         seen: (slug, at = clock.time) => taken({ type: "seen", spec: { repoKey: spec(slug).repoKey, slug }, at: new Date(at).toISOString() }),
+        archive: (repos) => taken({ type: "benches", benches: [], archivedRepos: repos }),
         close: async () => void (await agent.close()),
       };
     },

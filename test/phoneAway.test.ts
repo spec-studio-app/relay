@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { AGENT_SECRET, connectAgent } from "./helpers.js";
 import { bearer, fixture } from "./phoneClient.js";
-import { MINUTE, REPO, key, show, silent, spec, working, world, yours, type World } from "./pushWorld.js";
+import { MINUTE, REPO, key, show, silent, spec, working, world, yours, type Push, type World } from "./pushWorld.js";
 import { eventually, skipWithoutBundled } from "./storeHarness.js";
 
 const skip = skipWithoutBundled();
@@ -245,6 +245,86 @@ test("a phone that shows no messages gets the need after a message that another 
     await w.turn("s", yours);
     w.clock.advance(MINUTE);
     assert.ok((await w.count(2))[1].path.endsWith("aa"));
+  });
+});
+
+test("each phone: the kind that is off gives no sound and no text, and an old message is not the text of a new need", { skip }, async () => {
+  await world(async (w) => {
+    const phones = { a: await w.phone("aa".repeat(32)), b: await w.phone("bb".repeat(32)), c: await w.phone("cc".repeat(32)) };
+    phones.a.phone.send({ type: "settings", needsYou: true, messages: false });
+    phones.b.phone.send({ type: "settings", needsYou: false, messages: true });
+    await eventually(async () => (await w.h.store.phones.phone(phones.a.phoneId))?.settings.messages === false && (await w.h.store.phones.phone(phones.b.phoneId))?.settings.needsYou === false);
+    const to = (pushes: Push[], name: string) => pushes.filter((p) => p.path.endsWith(name));
+    await w.say("s", 2, "Started");
+    w.clock.advance(MINUTE);
+    assert.equal(to(await w.count(2), "aa").length, 0);
+    w.clock.advance(60 * MINUTE);
+    const turn = { ...yours, since: new Date(w.clock.time).toISOString() };
+    await w.turn("s", turn, { statusNote: "Review the plan" });
+    w.clock.advance(MINUTE);
+    const pushes = await w.count(4);
+    assert.equal(to(pushes, "bb").length, 1);
+    for (const [name, phone] of [["aa", phones.a], ["cc", phones.c]] as const) assert.doesNotMatch((await w.text(to(pushes, name).at(-1)!, phone.secret)).body, /Started/);
+    // A message while the need is open: no sound for the phone with messages off.
+    w.clock.advance(60 * MINUTE);
+    const more = { line: 3, event: { kind: "message", id: "s-3", text: "More", t: new Date(w.clock.time).toISOString() } };
+    await w.h.mirror.sync(spec("s"), { lines: [more] as never, state: show("s"), turn: turn as never });
+    await eventually(async () => (await w.h.store.phones.pushes())?.news?.[key("s")]?.body === "More");
+    w.clock.advance(MINUTE);
+    assert.equal(to(await w.count(6), "aa").length, 1);
+  });
+});
+
+test("a need that the user saw gives no second push when the Mac app quits", { skip }, async () => {
+  await world(async (w) => {
+    const { phone } = await w.phone("aa".repeat(32));
+    const since = new Date(w.clock.time - 5_000).toISOString();
+    await w.turn("s", { ...yours, since }, { status: "blocked" });
+    w.clock.advance(MINUTE);
+    await w.count(1);
+    phone.send({ type: "open", thread: key("s") });
+    await w.all(2);
+    await w.h.mirror.refresh(spec("s"), { state: show("s", { status: "blocked" }), turn: null as never });
+    await eventually(async () => (await w.h.store.phones.threads()).some((t) => t.facts.thread === key("s") && t.facts.turnSince === null && t.facts.turn?.needsYou));
+    w.clock.advance(10 * MINUTE);
+    await w.all(2);
+  });
+});
+
+test("a message that is not due does not keep a row; an archived repo takes its message out", { skip }, async () => {
+  await world(async (w) => {
+    await w.phone("aa".repeat(32));
+    const mac = await w.mac();
+    await mac.report({ locked: true });
+    await w.turn("s", yours);
+    w.clock.advance(MINUTE);
+    await w.count(1);
+    await mac.report();
+    await w.say("s", 2, "Hello");
+    await w.turn("s", working);
+    assert.equal((await w.all(2))[1].body.kind, "clear");
+    await mac.archive([REPO]);
+    await eventually(async () => !(await w.h.store.phones.pushes())?.news?.[key("s")]);
+    await mac.report({ locked: true });
+    w.clock.advance(10 * MINUTE);
+    await w.all(2);
+  });
+});
+
+test("an unseen message stays when its folder goes and comes back", { skip }, async () => {
+  await world(async (w) => {
+    await w.phone("aa".repeat(32));
+    const mac = await w.mac();
+    await mac.report();
+    await w.say("s", 2, "Hello");
+    await w.h.mirror.gone(spec("s"));
+    await eventually(async () => (await w.h.store.phones.pushes())?.news?.[key("s")]?.gone === "dropped");
+    await mac.report({ locked: true });
+    w.clock.advance(10 * MINUTE);
+    await w.all(0);
+    const hello = { line: 2, event: { kind: "message", id: "s-2", text: "Hello", t: new Date(w.clock.time).toISOString() } };
+    await w.h.mirror.sync(spec("s"), { lines: [{ line: 1, event: { kind: "status" } }, hello] as never, first: true, state: show("s"), turn: working });
+    await w.count(1);
   });
 });
 
