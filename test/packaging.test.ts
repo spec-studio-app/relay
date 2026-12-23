@@ -21,8 +21,8 @@ test("relay-plugins-only: the package and the Helm chart say relay version 0.12.
   const chart = readFileSync(`${root}chart/relay/Chart.yaml`, "utf8");
   assert.equal(pkg.version, "0.12.0");
   assert.equal(lock.version, "0.12.0");
-  assert.match(chart, /^version: 0\.11\.0$/m);
-  assert.match(chart, /^appVersion: "0\.11\.0"$/m);
+  assert.match(chart, /^version: 0\.12\.0$/m);
+  assert.match(chart, /^appVersion: "0\.12\.0"$/m);
 });
 
 test("pluggable-relay-store R5.S3: Compose runs the JSON store with a volume, and Temporal only in the dev profile", () => {
