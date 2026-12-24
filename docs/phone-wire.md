@@ -38,11 +38,12 @@ A wrong secret gets HTTP 401 at the upgrade. Close codes: 4001 `unpaired`, 4002 
 
 ### Phone to relay
 
-- `hello` `{ wires: [1], appVersion, name }`. It must be the first frame.
+- `hello` `{ wires: [1], appVersion, name, features?: ["actions"] }`. It must be the first frame. `actions`: the app knows the actions of a row and the groups `paused` and `archived`. The relay sends them only to such an app.
 - `open` `{ thread }`: the thread is on the screen. The relay answers with `thread`, then sends each new or changed message. One open thread for each socket.
 - `close` `{ thread }`: the thread left the screen.
 - `read` `{ thread, upTo }`: the thread's seq that the user saw, or 0 for a thread with no message. It moves only this phone's cursor, and never back.
 - `send` `{ id, thread, text, answers?, attachments?: [{ objectKey, filename, contentType, size, sha256 }] }`. `id` is a UUID that the phone makes. The same `id` two times gives one message.
+- `action` `{ id, thread, action, note?, confirmed?: true }`: do an action of the row. `id` is a text of the phone, of 100 characters or fewer. `note` is the reason of a `pause`, of 2000 characters or fewer. `confirmed: true`: the user said yes to a `nap` of a session that works. The relay calls the Mac and keeps nothing, so an action never runs later.
 - `upload` `{ id, thread, filename, contentType, size, sha256 }`: ask for a signed PUT URL.
 - `download` `{ id, objectKey }`: ask for a signed GET URL.
 - `mute` `{ thread, on }`.
@@ -52,7 +53,7 @@ A wrong secret gets HTTP 401 at the upgrade. Close codes: 4001 `unpaired`, 4002 
 
 ### Relay to phone
 
-- `welcome` `{ version: 1, wires: [1], relayVersion, phoneId, pushes: bool, attachments: bool, attachmentMaxBytes, documents: bool, settings, mutes: [thread], noticeId? }`. `documents: true`: the relay knows the documents of a spec. A relay before 0.12.0 has no such field. `attachments: false`: the relay has no bucket, so it has no message files and no documents. `noticeId` is the notice that the phone shows now, or null for none. The app removes each older notification with another ID, but not the test notification. A relay before 0.12.0 does not send it: the app then removes nothing.
+- `welcome` `{ version: 1, wires: [1], relayVersion, phoneId, pushes: bool, attachments: bool, attachmentMaxBytes, documents: bool, settings, mutes: [thread], noticeId? }`. `documents: true`: the relay knows the documents of a spec. A relay before 0.14.0 has no such field. `attachments: false`: the relay has no bucket, so it has no message files and no documents. `noticeId` is the notice that the phone shows now, or null for none. The app removes each older notification with another ID, but not the test notification. A relay before 0.12.0 does not send it: the app then removes nothing.
 - `incompatible` `{ tooOld: "app" | "relay", wires, relayVersion, text }`, then close 4002.
 - `inbox` `{ at, mac, rows: [<row>] }`: after the welcome. The full list.
 - `row` `{ row }`: a new or changed row. `row-gone` `{ thread, shipped: bool }`.
@@ -63,6 +64,7 @@ A wrong secret gets HTTP 401 at the upgrade. Close codes: 4001 `unpaired`, 4002 
 - `documents` `{ thread, documents: [<document>] }`: after `details` for a spec, and at each change while the thread is open. The full list, in the order of the Mac. It is empty for a spec with no documents. A chat gets no such frame.
 - `question` `{ thread, wait, question }`: the wait of the open thread changed.
 - `sent` `{ id, message }`: the answer to `send`. `not-sent` `{ id, text }`: the relay refused it for good (the spec shipped, the text is too long, an attachment is not there).
+- `action-result` `{ id, ok, code?, text? }`: the answer to `action`. With `ok: false`, `code` is `offline` (the Mac is offline, nothing happened), `works` (a `nap` with no `confirmed`, and Claude works: ask the user), `no-answer` (no answer in 25 seconds, or the connection to the Mac dropped: look at the row again) or `refused` (`text` has the reason). `ok: true` also comes when the row was in that state already. The changed row comes as `row`, before or after the answer.
 - `upload-url` `{ id, ok, url?, objectKey?, headers?, text? }`, `download-url` `{ id, ok, url?, text? }`.
 - `push-tested` `{ id, ok, text? }`.
 - `unpaired` `{}`, then close 4001.
@@ -70,11 +72,13 @@ A wrong secret gets HTTP 401 at the upgrade. Close codes: 4001 `unpaired`, 4002 
 
 ### Row
 
-`{ thread, kind: "spec" | "chat", slug: string or null, title, group: "needsYou" | "working" | "idle" | "napping", repos: [{ name, color: <area color> or null }], stage: string or null, status: string or null, note: string or null, line, since: time or null, unread, critter }`
+`{ thread, kind: "spec" | "chat", slug: string or null, title, group: "needsYou" | "working" | "idle" | "napping" | "paused" | "archived", repos: [{ name, color: <area color> or null }], stage: string or null, status: string or null, note: string or null, line, since: time or null, unread, critter, actions?: [string] }`
 
 - `line` is the status text for the row. `critter` is the name that decides the critter, as on the Mac: the slug of a spec, and the `<benchKey>` of a chat.
 - `color` is one of `blue purple green orange red yellow brown graphite`, or null with no area.
-- The inbox has no spec that is paused, shipped or in an archived repo.
+- The inbox has no spec that is shipped or in an archived repo.
+- A paused spec has the group `paused`, and an archived chat has the group `archived`. Only an app with the feature `actions` gets these rows, and only from a Mac app that sends `actions` in its turns. They never count in the summary, and they send no notification.
+- `actions`: what the user can do with the row now, as the Mac says: `nap`, `pause`, `archive`, `resume`, `unarchive`. The app leaves out an action that it does not know. The field is missing for an app with no feature `actions`, and when the Mac app is older: the row then has no actions.
 - `unread` counts the messages of the session above this phone's cursor.
 
 The group comes from the turn: `needsYou: true` gives `needsYou`. Else `working` and `starting` give `working`, `asleep` gives `napping`, and each other turn gives `idle`. Order in `needsYou`: the oldest `since` first. In the other groups: the newest first.
@@ -127,6 +131,13 @@ The welcome has `"presence": true` on a relay from 0.12.0. Only then the agent s
 
 - `presence` `{ idleMs, locked, asleep, awayAfterMs }`: after the welcome, at each change of the last three, at the first input after a pause, and at least every 30 seconds. `idleMs` is the time since the last input of the user. `awayAfterMs` is the setting of the Mac app; the relay takes 1 to 60 minutes. The frame has no key, no app and no window title.
 - `seen` `{ spec: { repoKey, slug } | bench: { repoKey }, at }`: the user looked at the row in the Mac app, with input. `at` is a time of the Mac's clock. The relay compares it with the `since` of the turn and the time of the message, which are of the same clock.
+
+The welcome also has `"phoneActions": true` (relay 0.13.0). Only then the agent sends these:
+
+- In each `turn`: `actions: [string]`, the actions of the row now.
+- In a chat entry of the bench reports: `archived: true` for an archived chat.
+
+An action comes to the agent as `{"type":"call","id","tool":"row_action","arguments":{"action","spec":<spec address> or "chat":"<benchKey>","note"?,"confirmed"?}}`. The agent answers `{"type":"result","id","ok","text","code"?}`, with `code: "works"` when the user must confirm the Nap, and `code: "no-answer"` when the app did not answer the agent. `row_action` is not a tool of the MCP server.
 
 ### The documents of a spec
 

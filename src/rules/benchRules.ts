@@ -79,6 +79,7 @@ export function applyReport(s: BenchState, input: BenchReportInput): { result: {
       kind: input.scope.kind,
       reach: input.scope.reach,
       ...(input.scope.touched ? { touched: [...input.scope.touched] } : {}),
+      ...(input.scope.archived ? { archived: true } : {}),
     };
   s.open = input.open;
   noteTurn(s, s.turn, input.turn, input.at);

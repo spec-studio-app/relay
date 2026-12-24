@@ -67,7 +67,7 @@ test("each fixture is a frame that the relay accepts or sends", { skip }, async 
     const chat = inbox.rows[1];
     agent.send({
       type: "benches",
-      benches: [{ repoKey: "chat-dc33", name: chat.title, kind: "chat", reach: 1, touched: [chat.repos[0].name], open: true, turn: { turn: "working", needsYou: false, since: chat.since }, canMessage: true }],
+      benches: [{ repoKey: "chat-dc33", name: chat.title, kind: "chat", reach: 1, touched: [chat.repos[0].name], open: true, turn: { turn: "working", needsYou: false, since: chat.since, actions: chat.actions }, canMessage: true }],
     });
     assert.deepEqual((await phone.next("row")).row, chat);
     phone.send(f("hello"));
@@ -108,6 +108,13 @@ test("each fixture is a frame that the relay accepts or sends", { skip }, async 
     assert.deepEqual({ ...failed, message: { ...failed.message, at: f("message").message.at } }, f("message"));
     agent.send({ type: "state", spec: address, state: { ...state, status: "working" }, turn: { turn: "working", needsYou: false } });
     assert.deepEqual(await phone.next("question"), f("question"));
+
+    // An action of the row, which the Mac asks about first.
+    const result = f("action-result");
+    agent.answer = () => ({ ok: false, code: result.code, text: result.text });
+    phone.send(f("action"));
+    assert.deepEqual(await phone.next("action-result"), result);
+    assert.deepEqual(agent.received.at(-1)!.arguments, { action: "pause", spec: { ...address, repo }, note: f("action").note });
 
     // The files.
     phone.send(f("upload"));

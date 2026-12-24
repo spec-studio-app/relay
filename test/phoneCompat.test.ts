@@ -154,7 +154,9 @@ test("R10.S3: the frames of the iPhone app 0.11 keep their fields; the new ones 
     const { documents, ...welcome } = await phone.next("welcome");
     assert.equal(documents, true);
     assert.deepEqual(Object.keys(welcome), ["type", "version", "wires", "relayVersion", "phoneId", "pushes", "attachments", "attachmentMaxBytes", "settings", "mutes"]);
-    assert.deepEqual(Object.keys((await phone.next("inbox")).rows[0]).sort(), Object.keys(fixture("row").row).sort());
+    // The actions of a row go only to an app that says it knows them.
+    const { actions: _, ...row } = fixture("row").row;
+    assert.deepEqual(Object.keys((await phone.next("inbox")).rows[0]).sort(), Object.keys(row).sort());
     phone.send({ type: "open", thread: `spec:${spec.repoKey}:s` });
     assert.deepEqual(Object.keys(await phone.next("thread")).sort(), ["messages", "question", "shipped", "thread", "type", "wait"]);
     await phone.next("documents");

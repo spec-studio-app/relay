@@ -35,12 +35,22 @@ export const MAX_TEXT = 20_000;
 export const MAX_ATTACHMENTS = 10;
 const MAX_FRAME_BYTES = 1024 * 1024;
 const NO_THREAD_TEXT = "There is no such thread.";
+/** The actions that take a row out of the user's way. */
+const PUT_AWAY: ReadonlySet<string> = new Set(["nap", "pause", "archive"]);
+/** What the app says when the relay itself fails. */
+const failureText = (error: unknown): string => (error instanceof StoreUnavailableError ? error.message : "The relay cannot do this now.");
 const NO_FILE_TEXT = "The relay does not have this file.";
 /** The text of a test notification on a relay with no APNs key (R7.S7). */
 export const NO_PUSHES_TEXT = "This relay sends no notifications. Add an APNs key to the relay.";
 const BUCKET_DOWN_TEXT = "The relay cannot reach the bucket now.";
 /** How often the relay keeps the time of the Mac's last contact while the Mac is online. */
 const MAC_SEEN_MS = 60_000;
+/** The limit of the Mac's answer to an action. It is shorter than the 30 seconds of the app, so the app gets the answer. */
+export const ACTION_TIMEOUT_MS = 25_000;
+/** The longest note of a Pause. */
+export const MAX_NOTE = 2000;
+/** What the app says in `features` of its hello when it knows the actions of a row. */
+const ACTIONS_FEATURE = "actions";
 
 type Frame = Record<string, unknown>;
 
@@ -61,13 +71,14 @@ export interface PhoneHubOptions {
   attachments: Attachments;
   specs: { send(spec: { repoKey: string; slug: string }, input: StoreSend): Promise<{ seq: number; message: Message }> };
   benches: { send(bench: { repoKey: string }, input: StoreSend): Promise<{ seq: number; message: BenchMessage }> };
-  agent: Pick<AgentHub, "connected" | "lastSeenAt" | "listen" | "pushMessage" | "pushBenchMessage">;
+  agent: Pick<AgentHub, "connected" | "lastSeenAt" | "listen" | "pushMessage" | "pushBenchMessage" | "call">;
   pushes: PhonePushes;
   now: () => Date;
   log: Logger;
   pingIntervalMs: number;
   authTimeoutMs?: number;
   relayVersion?: string;
+  actionTimeoutMs?: number;
 }
 
 /** One connection of a phone. */
@@ -76,6 +87,8 @@ interface Session {
   phoneId: string;
   /** True after the inbox went out: from here on, each change goes out too. */
   ready: boolean;
+  /** True when the app knows the actions of a row, and the groups Paused and Archived. */
+  actions: boolean;
   /** The rows as they went out last, by thread. */
   rows: Map<string, string>;
   /**
@@ -177,7 +190,7 @@ export class PhoneHub {
   }
 
   private accept(ws: WebSocket, phoneId: string): void {
-    const s: Session = { ws, phoneId, ready: false, rows: new Map(), open: null, chain: Promise.resolve() };
+    const s: Session = { ws, phoneId, ready: false, actions: false, rows: new Map(), open: null, chain: Promise.resolve() };
     this.sessions.add(s);
     this.o.log({ event: "phone_connected" });
     this.seen(phoneId);
@@ -249,15 +262,15 @@ export class PhoneHub {
       return this.refuse(s, "unknown", "The frame is not a JSON object.");
     }
     const type = typeof m.type === "string" ? m.type.slice(0, 40) : "unknown";
-    // A signed URL and a test notification take time and change nothing: the next frames do not wait for them.
-    const slow = type === "upload" || type === "download" || type === "push-test";
+    // A signed URL, a test notification and an action of the Mac take time: the next frames do not wait for them.
+    const slow = type === "upload" || type === "download" || type === "push-test" || type === "action";
     const work = async () => {
       if (s.ws.readyState !== WebSocket.OPEN) return;
       try {
         await this.frame(s, type, m);
       } catch (error) {
         this.o.log({ event: "phone_frame_failed", frame: type, reason: failureReason(error) });
-        this.send(s, { type: "error", frame: type, text: error instanceof StoreUnavailableError ? error.message : "The relay cannot do this now." });
+        this.send(s, { type: "error", frame: type, text: failureText(error) });
         // A lost message or a lost inbox: the app connects again and sends again what has no answer.
         if (type === "send" || type === "hello") s.ws.close(TRY_AGAIN_CLOSE_CODE, "try again later");
       }
@@ -279,6 +292,8 @@ export class PhoneHub {
         return this.read(s, m);
       case "send":
         return this.message(s, m);
+      case "action":
+        return this.action(s, m);
       case "upload":
         return this.upload(s, m);
       case "download":
@@ -331,7 +346,8 @@ export class PhoneHub {
       mutes: phone.mutes,
       ...(noticeId === undefined ? {} : { noticeId }),
     });
-    const rows = this.o.board.rows(phone);
+    s.actions = Array.isArray(m.features) && m.features.includes(ACTIONS_FEATURE);
+    const rows = this.o.board.rows(phone, s.actions);
     s.rows = new Map(rows.map((row) => [row.thread, JSON.stringify(row)]));
     this.send(s, { type: "inbox", at: this.o.now().toISOString(), mac: this.mac(), rows });
     s.ready = true;
@@ -427,6 +443,56 @@ export class PhoneHub {
     // An old message that is sent again can be past the end of the thread: it is on the Mac.
     const known: ThreadMessage = message ?? { id, seq: 0, from: "user", via: "iphone", text, at: this.o.now().toISOString(), delivery: "delivered" };
     this.send(s, { type: "sent", id, message: known });
+  }
+
+  /**
+   * An action of a row (Nap, Pause, Archive and the ways back). The Mac does it
+   * and checks it again. The relay keeps nothing: an action for a Mac that is
+   * offline never runs later. The log has the name of the action only.
+   */
+  private async action(s: Session, m: Frame): Promise<void> {
+    const { id, action, note } = m;
+    if (typeof id !== "string" || !id || id.length > 100 || typeof action !== "string" || !/^[a-z-]{1,40}$/.test(action)) {
+      return this.refuse(s, "action", "The action frame is not valid.");
+    }
+    const answer = (a: { ok: true } | { ok: false; code: string; text: string }) => {
+      this.o.log({ event: "phone_action", action, ok: a.ok, ...(a.ok ? {} : { code: a.code }) });
+      this.send(s, { type: "action-result", id, ...a });
+    };
+    const ref = parseThread(m.thread);
+    if (!ref || !this.o.board.get(String(m.thread))) return answer({ ok: false, code: "refused", text: NO_THREAD_TEXT });
+    if (note !== undefined && (typeof note !== "string" || note.length > MAX_NOTE)) {
+      return answer({ ok: false, code: "refused", text: `The note is longer than ${MAX_NOTE} characters.` });
+    }
+    // As for a message: a phone that was removed since the upgrade does nothing.
+    let paired;
+    try {
+      paired = await this.o.store.update(s.phoneId, () => false);
+    } catch (error) {
+      // An answer with the id: the app must not wait for the Mac, which got nothing.
+      this.o.log({ event: "phone_frame_failed", frame: "action", reason: failureReason(error) });
+      return answer({ ok: false, code: "refused", text: failureText(error) });
+    }
+    if (!paired) return this.endUnpaired(s);
+    const result = await this.o.agent.call(
+      "row_action",
+      {
+        action,
+        ...(ref.kind === "spec" ? { spec: this.address(ref, String(m.thread)) } : { chat: ref.repoKey }),
+        ...(note ? { note } : {}),
+        ...(m.confirmed === true ? { confirmed: true } : {}),
+      },
+      this.o.actionTimeoutMs ?? ACTION_TIMEOUT_MS,
+    );
+    if (result.ok) {
+      // They put the row away: they know what it says, as for an open thread. A nap does not hide the row.
+      if (PUT_AWAY.has(action)) this.o.pushes.opened(String(m.thread));
+      return answer({ ok: true });
+    }
+    // The agent answers for the app: "no-answer" is an app that did not answer it.
+    const known = result.code === "works" || result.code === "no-answer" ? result.code : "refused";
+    const code = result.offline ? "offline" : result.answered ? known : "no-answer";
+    answer({ ok: false, code, text: result.text });
   }
 
   /** The address of a spec for the agent, with its repo path. */
@@ -554,7 +620,7 @@ export class PhoneHub {
   private row(s: Session, thread: string, shipped: boolean): void {
     const phone = this.phone(s);
     if (!s.ready || !phone) return;
-    const row = this.o.board.row(thread, phone);
+    const row = this.o.board.row(thread, phone, s.actions);
     if (!row) {
       if (s.rows.delete(thread)) this.send(s, { type: "row-gone", thread, shipped });
       return;
