@@ -214,7 +214,12 @@ test("away R6, R8: one notification for all rows: it updates with a sound, shrin
     await w.all(6);
     await w.turn("s2", working);
     await w.all(7);
+    // An open thread can show its documents, also after a new connection: only a read says that the user saw the row.
     a.phone.send({ type: "open", thread: key("s3") });
+    const shown = await a.phone.next("thread");
+    assert.equal((await w.h.store.phones.pushes())?.needs?.[key("s3")]?.seen, undefined);
+    assert.equal((await w.all(7)).length, 7);
+    a.phone.send({ type: "read", thread: key("s3"), upTo: shown.messages.at(-1)?.seq ?? 0 });
     const one = (await w.all(8)).at(-1)!;
     assert.ok(silent(one));
     assert.deepEqual([(await w.text(one, a.secret)).thread, (await w.text(one, a.secret)).title], [key("s4"), "PRIVATE-TITLE s4"]);
@@ -283,6 +288,7 @@ test("a need that the user saw gives no second push when the Mac app quits", { s
     w.clock.advance(MINUTE);
     await w.count(1);
     phone.send({ type: "open", thread: key("s") });
+    phone.send({ type: "read", thread: key("s"), upTo: (await phone.next("thread")).messages.at(-1)?.seq ?? 0 });
     await w.all(2);
     await w.h.mirror.refresh(spec("s"), { state: show("s", { status: "blocked" }), turn: null as never });
     await eventually(async () => (await w.h.store.phones.threads()).some((t) => t.facts.thread === key("s") && t.facts.turnSince === null && t.facts.turn?.needsYou));

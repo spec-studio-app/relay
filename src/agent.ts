@@ -101,6 +101,13 @@
 // sends "wait", "question" and "since" in each turn, and
 //   agent -> relay: {"type":"areas","areas":[{"name","color","repos":["<path>",...]}]}
 //     after the welcome and at each change. No answer, or an "error" frame.
+// The documents of a spec (docs/phone-wire.md; the wire version stays 3). The
+// welcome says "documents": true when the relay has a phone store and a bucket.
+//   agent -> relay: {"type":"documents","id","spec":{...},"documents":[{"path","contentType","size","sha256","modifiedAt"}]}
+//     The full list of a spec, at most 200. "path" is relative to its documents folder.
+//   relay -> agent: {"type":"documents-ok","id","ok":true,"missing":["<sha256>",...]} or {"type":"documents-ok","id","ok":false,"text"}
+//     The agent uploads each missing one, and sends the list again.
+//   agent -> relay: upload-url with "document":true and the "sha256".
 // The presence of the user at the Mac (docs/phone-wire.md; the wire version
 // stays 3). The welcome says "presence": true when the relay has a phone
 // store. Only then the agent sends
@@ -121,7 +128,9 @@ import type { AgentBackend } from "./backend.js";
 import { INCOMPATIBLE_CLOSE_CODE, MIN_APP_VERSION_FOR_WIRE, RELAY_VERSION, SUPPORTED_WIRES, WIRE_VERSION } from "./version.js";
 import type { BenchAddress, BenchMessage, BenchReport, Message, OpenQuestion, SpecAddress, Turn } from "./rules/types.js";
 import { AREA_COLORS, parseThread, threadKey, type Area } from "./rules/phoneRules.js";
+import { DOCUMENTS_FRAME_TEXT, isDocumentHash, parseDocuments } from "./rules/documentRules.js";
 import { parsePresence, type PresenceReport } from "./rules/pushRules.js";
+import type { DocumentsAnswer } from "./documents.js";
 import { BENCH_ARCHIVED_TEXT, BENCH_GONE_TEXT, SCOPE_BENCH_GONE_TEXT } from "./rules/types.js";
 import { repoKeyOf, scopeKindOf } from "./store/address.js";
 import { StoreUnavailableError } from "./store/errors.js";
@@ -130,6 +139,9 @@ import { StoreUnavailableError } from "./store/errors.js";
 function storeText(error: unknown, fallback: string): string {
   return error instanceof StoreUnavailableError ? error.message : fallback;
 }
+
+/** The text for a documents frame that the relay cannot take: its welcome has no "documents". */
+const NO_DOCUMENTS_TEXT = "This relay takes no documents. It needs a bucket.";
 
 /** The longest reason in a log line. */
 const REASON_MAX = 500;
@@ -539,6 +551,10 @@ export class AgentHub {
       this.areasFrame(ws, m);
       return;
     }
+    if (m.type === "documents") {
+      this.documentsFrame(ws, m);
+      return;
+    }
     if (m.type === "presence" || m.type === "seen") {
       this.presenceFrame(ws, m.type, m);
       return;
@@ -657,6 +673,7 @@ export class AgentHub {
       wires: [...SUPPORTED_WIRES],
       ...(backend.benches ? { benches: true, scopeBenches: true, chats: true } : {}),
       ...(backend.areas ? { phones: true, phoneActions: true, presence: true } : {}),
+      ...(backend.documents ? { documents: true } : {}),
       ...(this.storeOf(backend) ? { store: this.storeOf(backend) } : {}),
     });
     const repos = Array.isArray(m.repos) ? m.repos.filter((r): r is string => typeof r === "string") : [];
@@ -856,6 +873,40 @@ export class AgentHub {
     });
   }
 
+  /** The agent's documents frame: keep the list, and answer with the hashes that the bucket does not have. */
+  private documentsFrame(ws: WebSocket, m: Record<string, unknown>): void {
+    if (typeof m.id !== "string") {
+      this.refuse(ws, "documents", "The documents frame has no ID.");
+      return;
+    }
+    const id = m.id;
+    const answer = (a: DocumentsAnswer) => this.send(ws, { type: "documents-ok", id, ...a });
+    const documents = this.options.backend?.documents;
+    const spec = parseSpec(m.spec);
+    const list = parseDocuments(m.documents);
+    const refused =
+      this.notWelcomed(ws) ?? (!documents ? NO_DOCUMENTS_TEXT : !spec ? DOCUMENTS_FRAME_TEXT : typeof list === "string" ? list : null);
+    if (!documents || !spec || typeof list === "string" || refused !== null) {
+      const text = refused ?? DOCUMENTS_FRAME_TEXT;
+      this.options.log({ event: "agent_frame_refused", frame: "documents", reason: text });
+      answer({ ok: false, text });
+      return;
+    }
+    // The frames of the spec before this one apply first, for example its first sync. The later ones do not wait for the bucket.
+    const before = this.syncChains.get(specKey(spec));
+    this.chain(`documents:${specKey(spec)}`, async () => {
+      await before;
+      try {
+        const result = await documents.list(spec, list);
+        this.options.log({ event: "agent_documents", ok: result.ok, documents: list.length, ...(result.ok ? { missing: result.missing.length } : {}) });
+        answer(result);
+      } catch (error) {
+        this.options.log({ event: "documents_failed", reason: error instanceof Error ? error.name : "unknown error" });
+        answer({ ok: false, text: storeText(error, "The relay cannot save the documents now.") });
+      }
+    });
+  }
+
   /**
    * The reason of a bench that the newest benches frame leaves out: archived
    * when its repo is in the newest archivedRepos list, else gone.
@@ -1047,9 +1098,18 @@ export class AgentHub {
           return;
         }
         const contentType = typeof m.contentType === "string" && m.contentType ? m.contentType : "application/octet-stream";
-        const answer = bench
-          ? await backend.benches!.uploadUrl(bench, m.filename, contentType, m.size)
-          : await backend.uploadUrl(spec!, m.filename, contentType, m.size);
+        const document = m.document === true;
+        if (document && (!spec || !backend.documents || !isDocumentHash(m.sha256))) {
+          const text = backend.documents ? "The upload-url frame is not valid." : NO_DOCUMENTS_TEXT;
+          this.options.log({ event: "agent_frame_refused", frame: "upload-url", reason: text });
+          this.send(ws, { type: "upload-url", id, ok: false, text });
+          return;
+        }
+        const answer = document
+          ? await backend.documents!.uploadUrl(spec!, m.sha256 as string, m.filename, contentType, m.size)
+          : bench
+            ? await backend.benches!.uploadUrl(bench, m.filename, contentType, m.size)
+            : await backend.uploadUrl(spec!, m.filename, contentType, m.size);
         if (!answer.ok) this.options.log({ event: "agent_frame_refused", frame: "upload-url", reason: answer.text });
         this.send(ws, { type: "upload-url", id, ...answer });
         return;

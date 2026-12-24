@@ -4,11 +4,12 @@
   "wires": [
     1
   ],
-  "relayVersion": "0.13.0",
+  "relayVersion": "0.14.0",
   "phoneId": "3d0d5a0e-5f5c-4b1c-8a57-0d6f1f4a2b10",
   "pushes": true,
   "attachments": true,
   "attachmentMaxBytes": 10485760,
+  "documents": true,
   "settings": {
     "needsYou": true,
     "messages": true

@@ -21,6 +21,8 @@ export const LEGACY_DESKS = "desks";
 export const PHONES = "phones";
 /** One document for each spec or chat with messages: the thread of the iPhone app. */
 export const THREADS = "threads";
+/** One document for each open spec that has documents on the Mac: their list. The bytes are in the bucket. */
+export const DOCUMENTS = "documents";
 /** The documents of the phone hub: the paired phones with the live code, the areas, the Mac's last contact, and the pushes. */
 export const PHONE_RELAY = "phone-relay";
 export const CONFIG_COLLECTION = "relay";

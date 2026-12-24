@@ -1,6 +1,7 @@
 // The attachment bucket: a private S3-compatible bucket (Cloudflare R2 by
 // default). Attachments never go into workflow history. Tests use MemoryBucket.
 import {
+  DeleteObjectCommand,
   DeleteObjectsCommand,
   HeadBucketCommand,
   HeadObjectCommand,
@@ -29,6 +30,8 @@ export interface Bucket {
   head(key: string): Promise<ObjectInfo | null>;
   signPut(key: string, contentType: string): Promise<string>;
   signGet(key: string): Promise<string>;
+  /** Remove one object. An object that does not exist is no error. */
+  remove(key: string): Promise<void>;
   /** Remove every object under the prefix. Returns the count. */
   removePrefix(prefix: string): Promise<number>;
 }
@@ -84,6 +87,10 @@ export class S3Bucket implements Bucket {
     });
   }
 
+  async remove(key: string): Promise<void> {
+    await this.s3.send(new DeleteObjectCommand({ Bucket: this.name, Key: key }));
+  }
+
   async removePrefix(prefix: string): Promise<number> {
     let removed = 0;
     let token: string | undefined;
@@ -128,6 +135,10 @@ export class MemoryBucket implements Bucket {
 
   async signGet(key: string): Promise<string> {
     return `memory://get/${encodeURIComponent(key)}`;
+  }
+
+  async remove(key: string): Promise<void> {
+    this.objects.delete(key);
   }
 
   async removePrefix(prefix: string): Promise<number> {

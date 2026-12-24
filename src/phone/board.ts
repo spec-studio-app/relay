@@ -6,6 +6,7 @@
 import type { Logger } from "../log.js";
 import type { ThreadMessage, ThreadInfo } from "../rules/threadRules.js";
 import { readUpTo, rowOf, sortRows, unreadOf, type Area, type Facts, type PhoneState, type Row } from "../rules/phoneRules.js";
+import type { SpecDocument } from "../rules/documentRules.js";
 import { threadInfo } from "../rules/threadRules.js";
 import { repoKeyOf } from "../store/address.js";
 import type { OpenThread, PhoneChange, PhoneStore } from "../store/types.js";
@@ -35,6 +36,8 @@ export interface BoardListener {
   thread(change: ThreadChange): void;
   /** Colors or archived repos changed: each row can be another one. */
   all(): void;
+  /** The relay has a new list of the documents of a spec. */
+  documents?(thread: string, documents: SpecDocument[]): void;
   /** The board has the whole store now. */
   loaded?(): void;
   phone?(phone: PhoneState): void;
@@ -124,6 +127,10 @@ export class Board {
       this.touched.add("areas");
       this.areas = change.areas;
       for (const l of this.listeners) l.all();
+      return;
+    }
+    if (change.type === "documents") {
+      for (const l of this.listeners) l.documents?.(change.thread, change.documents);
       return;
     }
     const old = this.entries.get(change.thread);

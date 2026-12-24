@@ -13,6 +13,7 @@ import {
   lastStatus,
   mirrorFields,
   questionText,
+  referenceTitle,
   type BenchState,
   type OpenQuestion,
   type SpecWorkflowState,
@@ -165,6 +166,34 @@ export interface Row {
   actions?: string[];
 }
 
+export interface PullRequestFacts {
+  /** The name of the repo. */
+  repo: string;
+  number: number;
+  url: string;
+  state: "open" | "closed" | "merged";
+  draft: boolean;
+  checks: "pending" | "passing" | "failing" | null;
+  /** GitHub's decision, for example APPROVED. */
+  review: string | null;
+  /** The Mac could not read the PR: the other fields are the last known ones. */
+  problem: boolean;
+}
+
+export interface ReferenceFacts {
+  title: string;
+  link: string;
+  status: string | null;
+  description: string | null;
+}
+
+/** What the pages of an open spec show beside its documents. A chat has none of it. */
+export interface Details {
+  /** In merge order. */
+  prs: PullRequestFacts[];
+  references: ReferenceFacts[];
+}
+
 /** What the relay keeps in memory of a spec or a chat, to make its row for each phone. */
 export interface Facts {
   thread: string;
@@ -189,6 +218,7 @@ export interface Facts {
   /** What the user can do with the row, from the Mac. Null from an older app. */
   actions: string[] | null;
   shipped: boolean;
+  details: Details;
 }
 
 /**
@@ -199,6 +229,52 @@ export interface Facts {
 function waitOf(turn: Turn | null): Facts["wait"] {
   if (!turn) return null;
   return turn.wait ?? (turn.turn === "permission" && !turn.since ? "question" : null);
+}
+
+function objects(value: unknown): Array<Record<string, unknown>> {
+  return (Array.isArray(value) ? value : []).filter((v): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v));
+}
+
+/** The text with no spaces around it, or null when it is empty. */
+function textOf(value: unknown): string | null {
+  return (typeof value === "string" && value.trim()) || null;
+}
+
+function webLink(value: unknown): string | null {
+  const text = textOf(value);
+  return text && /^https?:\/\/[^/\s]/i.test(text) ? text : null;
+}
+
+/** The PRs and the references in the Mac's state of a spec (`studio show --json`). */
+export function detailsOf(state: Record<string, unknown> | null): Details {
+  // The order of the Mac: the given merge order, then the home repo, then the rest.
+  const repos = objects(state?.repos)
+    .map((repo, i) => ({ repo, order: typeof repo.mergeOrder === "number" ? repo.mergeOrder : repo.role === "home" ? 1000 : 2000 + i }))
+    .sort((a, b) => a.order - b.order);
+  const prs = repos.flatMap(({ repo }): PullRequestFacts[] => {
+    const pr = objects([repo.pr])[0];
+    if (!pr || typeof pr.number !== "number" || !Number.isInteger(pr.number)) return [];
+    const word = (value: unknown) => textOf(value)?.toLowerCase();
+    const [state, checks] = [word(pr.state), word(pr.checks)];
+    return [
+      {
+        repo: lastPart(textOf(repo.path) ?? ""),
+        number: pr.number,
+        url: webLink(pr.url) ?? "",
+        // With no state, the Mac did not read the new PR yet.
+        state: state === "closed" || state === "merged" ? state : "open",
+        draft: pr.draft === true,
+        checks: checks === "pending" || checks === "passing" || checks === "failing" ? checks : null,
+        review: textOf(pr.reviewDecision),
+        problem: textOf(pr.pollError) !== null,
+      },
+    ];
+  });
+  const references = objects(state?.references).flatMap((r): ReferenceFacts[] => {
+    const link = webLink(r.link);
+    return link ? [{ title: referenceTitle(textOf(r.title), link), link, status: textOf(r.status), description: textOf(r.description) }] : [];
+  });
+  return { prs, references };
 }
 
 export function specFacts(s: SpecWorkflowState): Facts {
@@ -224,6 +300,7 @@ export function specFacts(s: SpecWorkflowState): Facts {
     place: pause && !shipped && s.dropped !== true ? "paused" : null,
     actions: s.turn?.actions ?? null,
     shipped,
+    details: detailsOf(s.state),
   };
 }
 
@@ -253,6 +330,7 @@ export function chatFacts(s: BenchState): Facts | null {
     place: s.scope.archived && !gone ? "archived" : null,
     actions: s.turn?.actions ?? null,
     shipped: false,
+    details: { prs: [], references: [] },
   };
 }
 

@@ -70,6 +70,7 @@ export async function serve(
       attachments,
       identity: () => gate.identity(),
       phones: gate.phones,
+      log,
     }),
     offline: new OfflineTools({ specs: gate.specs, benches: gate.benches, config: gate.config }),
     oauthStore: storeOAuthStore(gate.config),

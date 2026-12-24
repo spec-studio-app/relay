@@ -143,3 +143,33 @@ test("a turn: the fixture stays as it is, and a field that is not valid counts a
   assert.equal(parseAreas([{ name: "A", color: "pink", repos: [] }])?.[0].color, null);
   assert.equal(parseAreas("x"), null);
 });
+
+test("R10.S3: the frames of the iPhone app 0.11 keep their fields; the new ones have a type of their own", { skip }, async () => {
+  const h = await harness(null);
+  const t = await h.relay();
+  try {
+    const spec = specAddress(REPO, "s");
+    await h.mirror.sync(spec, { lines: [{ line: 1, event: { kind: "message", id: "m-1", text: "Hi", t: "2026-12-20T10:00:00Z" } }], first: true, state: show(), turn: null });
+    const phone = await connectPhone(t.base, (await pairPhone(t.base)).secret);
+    const { documents, ...welcome } = await phone.next("welcome");
+    assert.equal(documents, true);
+    assert.deepEqual(Object.keys(welcome), ["type", "version", "wires", "relayVersion", "phoneId", "pushes", "attachments", "attachmentMaxBytes", "settings", "mutes"]);
+    // The actions of a row go only to an app that says it knows them.
+    const { actions: _, ...row } = fixture("row").row;
+    assert.deepEqual(Object.keys((await phone.next("inbox")).rows[0]).sort(), Object.keys(row).sort());
+    phone.send({ type: "open", thread: `spec:${spec.repoKey}:s` });
+    assert.deepEqual(Object.keys(await phone.next("thread")).sort(), ["messages", "question", "shipped", "thread", "type", "wait"]);
+    await phone.next("documents");
+    assert.deepEqual(phone.frames.map((f) => f.type), ["details"]);
+    // The Mac app 0.18.0 sends no list, and its upload of a message file has the key of today.
+    const agent = await connectAgent(t.base, AGENT_SECRET, HELLO_0_18);
+    await agent.next("welcome");
+    agent.send({ type: "upload-url", id: "u", spec: { repoKey: spec.repoKey, slug: "s" }, filename: "a.png", contentType: "image/png", size: 3, sha256: "ab".repeat(32) });
+    assert.match((await agent.next("upload-url")).objectKey, /\/s\/[0-9a-f-]{36}-a\.png$/);
+    await phone.close();
+    await agent.close();
+  } finally {
+    await t.close();
+    await h.close();
+  }
+});

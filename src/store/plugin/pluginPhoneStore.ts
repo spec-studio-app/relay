@@ -1,6 +1,7 @@
 // The plugin store of the iPhones (docs/phone-wire.md):
 //   phones/<phone ID>       a paired phone: its name, settings, cursors, notices
 //   threads/<thread key>    the messages of a spec or a chat, in both directions
+//   documents/<thread key> the documents of a spec: their list, with the object of each
 //   phone-relay/registry    the paired phones with the hash of each secret, and the live code
 //   phone-relay/areas, phone-relay/mac, phone-relay/pushes
 // The spec store and the bench store call specChanged and benchChanged after
@@ -8,6 +9,7 @@
 // merge that fails or that a crash prevented happens at the next one, so it
 // never fails the write of the spec.
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { Logger } from "../../log.js";
 import type { BenchState, SpecWorkflowState } from "../../rules/types.js";
 import {
@@ -23,11 +25,12 @@ import {
   type PhoneState,
   type ThreadRef,
 } from "../../rules/phoneRules.js";
+import { documentRecord, takesDocuments, type DocumentRecord } from "../../rules/documentRules.js";
 import { mergeThread, threadInfo, type MergeResult, type ThreadSource, type ThreadState } from "../../rules/threadRules.js";
 import { StoreRefusedError } from "../errors.js";
 import type { OpenThread, PhoneChange, PhoneStore, PushRecord, SpecRef } from "../types.js";
 import { KeyQueue, OTHER_DEPLOY_TEXT, sleep, type Doc, type Docs } from "./docs.js";
-import { PHONES, PHONE_RELAY, THREADS } from "./layout.js";
+import { DOCUMENTS, PHONES, PHONE_RELAY, THREADS } from "./layout.js";
 
 const REGISTRY = "registry";
 const AREAS = "areas";
@@ -268,7 +271,9 @@ export class PluginPhoneStore implements PhoneStore {
   /** The spec is closed: its thread goes, with the phones' marks of it. */
   private async end(thread: string, shipped: boolean): Promise<void> {
     try {
-      await this.queue.run(thread, () => this.change<ThreadState, void>(THREADS, thread, (state) => ({ ...(state ? { state: null } : {}), result: undefined })));
+      await this.queue.run(thread, () =>
+        Promise.all([THREADS, DOCUMENTS].map((collection) => this.change<unknown, void>(collection, thread, (state) => ({ ...(state ? { state: null } : {}), result: undefined })))),
+      );
       await this.forgetMarks(thread);
     } catch {
       this.o.log({ event: "thread_remove_failed" });
@@ -328,6 +333,37 @@ export class PluginPhoneStore implements PhoneStore {
       for (const open of await Promise.all(refs.slice(i, i + FILL_AT_ONCE).map((ref) => this.thread(ref)))) if (open) out.push(open);
     }
     return out;
+  }
+
+  // ---- the documents of a spec ----
+
+  documents(spec: SpecRef): Promise<DocumentRecord | null> {
+    const key = threadKey({ kind: "spec", ...spec });
+    return this.queue.run(key, async () => {
+      const state = await this.o.specs().state(spec);
+      return state && !state.dropped ? documentRecord(await this.read<DocumentRecord>(DOCUMENTS, key), state.epoch ?? 0) : null;
+    });
+  }
+
+  /**
+   * It runs in the thread's queue, and so does the read of the state. The
+   * removal at the end of the spec comes later in the same queue, so a late list
+   * never brings a record back.
+   */
+  setDocuments(spec: SpecRef, record: DocumentRecord): Promise<boolean> {
+    const key = threadKey({ kind: "spec", ...spec });
+    return this.queue.run(key, async () => {
+      const state = await this.o.specs().state(spec);
+      if (!takesDocuments(state) || (state.epoch ?? 0) !== record.epoch) return false;
+      const changed = await this.change<DocumentRecord, boolean>(DOCUMENTS, key, (kept) => {
+        const old = documentRecord(kept, record.epoch);
+        const changed = !isDeepStrictEqual(old.documents, record.documents);
+        const same = !changed && kept?.epoch === record.epoch && isDeepStrictEqual(old.unused, record.unused);
+        return { ...(same ? {} : { state: record }), result: changed };
+      });
+      if (changed) this.emit({ type: "documents", thread: key, documents: record.documents });
+      return true;
+    });
   }
 
   // ---- the relay's own documents ----
