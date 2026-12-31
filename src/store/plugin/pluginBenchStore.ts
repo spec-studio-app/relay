@@ -8,6 +8,7 @@
 // document, and its first write puts the new document in `benches`. The old
 // document stays. The old stream `desk:<repoKey>` stays as it is.
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { Logger } from "../../log.js";
 import type { Attributes, NewEvent } from "../../vendor/plugin-sdk/index.js";
 import { benchStateOf, initialBenchState, type BenchAddress, type BenchMessage, type BenchReport, type BenchState } from "../../rules/types.js";
@@ -42,6 +43,23 @@ export function benchStream(repoKey: string): string {
   return `bench:${repoKey}`;
 }
 
+
+/**
+ * How old the saved time of a bench (`stateAt`) can get while its reports
+ * change nothing. A Mac sends all its benches again when one value changes, and
+ * a save of each one is a write to the shared list of the store.
+ */
+export const REPORT_REFRESH_MS = 10 * 60_000;
+
+/** True when a report changed only the time of the bench, and the saved time is still recent. */
+export function onlyTimeMoved(before: BenchState, after: BenchState): boolean {
+  if (!before.stateAt || !after.stateAt) return false;
+  const age = Date.parse(after.stateAt) - Date.parse(before.stateAt);
+  if (!(age >= 0 && age < REPORT_REFRESH_MS)) return false;
+  // As JSON, as the store keeps it: a field that is undefined is a field that is not there.
+  const shape = (s: BenchState) => JSON.parse(JSON.stringify({ ...s, stateAt: null })) as unknown;
+  return isDeepStrictEqual(shape(before), shape(after));
+}
 
 export class PluginBenchStore implements BenchStore {
   private readonly queue = new KeyQueue();
@@ -82,9 +100,10 @@ export class PluginBenchStore implements BenchStore {
 
   /**
    * Apply a change to a bench. With `make`, a missing bench starts as a new
-   * one; without it, a missing bench is BenchNotFoundError.
+   * one; without it, a missing bench is BenchNotFoundError. `saved` is false
+   * when the bench has no document in `benches` yet.
    */
-  private change<T>(bench: { repoKey: string }, fn: (s: BenchState) => { result: T; changed: boolean }, make?: BenchAddress): Promise<T> {
+  private change<T>(bench: { repoKey: string }, fn: (s: BenchState, saved: boolean) => { result: T; changed: boolean }, make?: BenchAddress): Promise<T> {
     return this.queue.run(bench.repoKey, async () => {
       // A bench with no document in `benches` starts from its old document in `desks`.
       const start = (await this.docs.get<BenchDoc>(BENCHES, bench.repoKey)) ? null : await this.readOld(bench.repoKey);
@@ -96,7 +115,7 @@ export class PluginBenchStore implements BenchStore {
         if (!mine && !start && !make) throw new BenchNotFoundError();
         const state = mine ? structuredClone(mine.value.state) : start ? structuredClone(start) : initialBenchState(this.o.deployId, make!);
         const before = threadMark(mine || start ? state : null);
-        const out = fn(state);
+        const out = fn(state, mine !== null);
         if (!out.changed) return { result: out.result };
         told = { state, messages: before !== threadMark(state) };
         return { write: { value: { version: 1, state }, attributes: benchAttributes(state) }, result: out.result };
@@ -119,7 +138,15 @@ export class PluginBenchStore implements BenchStore {
 
   async report(report: BenchReport): Promise<void> {
     const { repoKey, ...rest } = report;
-    await this.change({ repoKey }, (s) => applyReport(s, { ...rest, at: this.env.now() }), { repoKey, repo: report.repo });
+    await this.change(
+      { repoKey },
+      (s, saved) => {
+        const before = structuredClone(s);
+        const out = applyReport(s, { ...rest, at: this.env.now() });
+        return saved && onlyTimeMoved(before, s) ? { ...out, changed: false } : out;
+      },
+      { repoKey, repo: report.repo },
+    );
   }
 
   async sync(bench: BenchAddress, lines: BenchSyncLine[]): Promise<BenchSyncResult> {
