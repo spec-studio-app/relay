@@ -4,6 +4,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { oldDeskStateOf, initialBenchState } from "../src/rules/types.js";
 import { benchAttributes, BENCHES, LEGACY_DESKS } from "../src/store/plugin/layout.js";
+import { Docs } from "../src/store/plugin/docs.js";
+import { PluginBenchStore, REPORT_REFRESH_MS } from "../src/store/plugin/pluginBenchStore.js";
 import { harness, skipWithoutBundled } from "./storeHarness.js";
 
 const skip = skipWithoutBundled();
@@ -96,6 +98,50 @@ test("desk-levels R1.S1: a filtered list ignores the old desks document of a mov
     assert.deepEqual(await h.benches.list({ pendingForMac: true }), [], "the old document does not come back");
     assert.deepEqual(await h.benches.list({ pendingForCoordinator: true }), []);
     assert.deepEqual((await h.benches.list()).map((b) => b.repoKey), [KEY], "the unfiltered list shows the bench once");
+  } finally {
+    await h.close();
+  }
+});
+
+test("a report that changes nothing writes nothing, until the saved time is 10 minutes old", { skip }, async () => {
+  const h = await harness(undefined);
+  let now = Date.parse("2026-12-30T12:00:00Z");
+  const store = new PluginBenchStore(new Docs(h.store.client), { deployId: h.deployId, log: () => {}, now: () => new Date(now) });
+  const report = { repoKey: KEY, repo: REPO, open: true, turn: null, canMessage: true, reason: null };
+  const version = async () => {
+    const doc = await h.store.client.state.get({ collection: BENCHES, key: KEY });
+    assert.ok(doc.exists);
+    return doc.version;
+  };
+  try {
+    await store.report(report);
+    const first = await version();
+
+    now += REPORT_REFRESH_MS - 1;
+    await store.report(report);
+    assert.equal(await version(), first, "the same report writes nothing");
+
+    await store.report({ ...report, open: false });
+    const second = await version();
+    assert.notEqual(second, first, "a changed value is saved at once");
+    assert.equal((await store.get({ repoKey: KEY }))?.open, false);
+
+    now += REPORT_REFRESH_MS;
+    await store.report({ ...report, open: false });
+    assert.notEqual(await version(), second, "the time is saved again after 10 minutes");
+    assert.equal((await store.get({ repoKey: KEY }))?.stateAt, new Date(now).toISOString());
+  } finally {
+    store.close();
+    await h.close();
+  }
+});
+
+test("a report that changes nothing still moves a bench of the old collection to benches", { skip }, async () => {
+  const h = await harness(undefined);
+  try {
+    await putOld(h, true);
+    await h.benches.report({ repoKey: KEY, repo: REPO, open: true, turn: null, canMessage: true, reason: null });
+    assert.equal((await h.store.client.state.get({ collection: BENCHES, key: KEY })).exists, true);
   } finally {
     await h.close();
   }
